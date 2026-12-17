@@ -26,7 +26,9 @@ python3 -m http.server 8080
 
 ## Status
 
-Phaser migration + cucumber reskin. Next: more weapons, then online (PeerJS).
+Phaser migration + cucumber reskin + sprite sheets. Next: more weapons, then online (PeerJS).
+
+Agents working on this repo: see **[AGENTS.md](./AGENTS.md)** (architecture, pitfalls, verify steps).
 
 ## Repo
 

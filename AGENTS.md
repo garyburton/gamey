@@ -1,0 +1,117 @@
+# AGENTS.md
+
+Guidance for any coding agent working on **Gamey**.
+
+## What this is
+
+Browser Worms-style turn-based artillery with **bioluminescent sea cucumbers**, underwater **current** (not wind), destructible seabed. Hot-seat 2P for now; online (PeerJS) is planned.
+
+- **Name:** keep `gamey` (generic on purpose)
+- **Live:** https://gamey-garyburtons-projects.vercel.app/  
+  Do **not** use `https://gamey.vercel.app/` (wrong site)
+- **Repo:** https://github.com/garyburton/gamey
+- **Host:** Vercel team `garyburtons-projects`, project `gamey` (git-linked deploys from `main`)
+
+## Stack
+
+| Piece | Choice | Why |
+|-------|--------|-----|
+| Engine | **Phaser 4.3** (CDN) | Camera, sprites/anims, particles; LLM-friendly API |
+| Renderer | **`Phaser.CANVAS`** | Crisp pixels; reliable `canvas.toDataURL` QA dumps |
+| Terrain / ballistics | **Custom bitmask** in `game.js` | Matter/Arcade ≠ diggable pixel dirt |
+| UI chrome | HTML/CSS overlay | Mobile dock, zoom HUD outside the canvas |
+| Assets | PNG spritesheets in `assets/` | Cucumbers + torpedo |
+
+No bundler. Static files only.
+
+## Layout
+
+```
+index.html      # shell, mobile controls, Phaser CDN, loads game.js
+game.js         # all game logic (scene, terrain, ballistics, input bridge)
+assets/
+  cuke-red.png  # 4×48×56 spritesheet: idle, bob, blink, charge
+  cuke-blue.png
+  torpedo.png   # 3×16×10 spin frames
+README.md
+AGENTS.md       # this file
+```
+
+World size: **960×540**. Pads around x=140 and x=W-140.
+
+## Run locally
+
+```bash
+cd /path/to/gamey
+python3 -m http.server 8080
+# open http://127.0.0.1:8080
+```
+
+Must be served over HTTP (module-free, but relative `assets/` need a server).
+
+## Architecture notes
+
+- **Terrain:** `Uint8Array` mask + `paintTerrain()` uploads a canvas texture each carve.
+- **Sim:** custom gravity / current / circle carve; turn phases `aim → flight → settle → aim`.
+- **Cukes:** Phaser sprites + anims `red-idle` / `red-charge` (and blue). Face aim via `flipX`.
+- **Projectile:** torpedo sprite; trail drawn in Graphics. Lifetime cap; always `clearProjectile()` before nulling.
+- **Zoom/pan:** Phaser camera + HTML `+`/`−`/⊡; pinch/wheel on `#game`.
+- **Debug hooks** (for agents / tests): `window.__gamey`, `__cukes()`, `__explode(x,y)`, `__phase()`.
+
+## Hard pitfalls (do not reintroduce)
+
+1. **Phaser `Light` has no `.destroy()`**  
+   Calling `light.destroy()` throws, kills the scene update loop, and leaves a stuck glow/torpedo on screen.  
+   Use `this.lights.removeLight(light)` if you use Lights at all — or **don’t enable the Lights pipeline** (current code skips it on purpose; Canvas path + readable full-bright terrain).
+
+2. **WebGL `canvas.toDataURL` is often black**  
+   Default `preserveDrawingBuffer: false`. Even with it, prefer Canvas renderer for QA. After manual `scene.update(...)`, call `game.step(now, 16)` before dumping frames or the bitmap won’t redraw.
+
+3. **Don’t put gameplay lighting on the terrain texture**  
+   `setLighting(true)` + dark ambient crushed the seabed to black blobs on mobile. Keep terrain unlit/full-bright; glow via pixel art / particles only.
+
+4. **Deploy URL**  
+   Always verify `gamey-garyburtons-projects.vercel.app`. If SSO/auth wall appears, disable Vercel deployment protection for the project.
+
+5. **`write_file` / tools**  
+   Outside this repo, Hermes sandboxes may refuse overwrites without a prior full read — not usually an issue here.
+
+## Changing art
+
+Regenerate sheets with a small script (Pillow) or edit PNGs in place:
+
+- Cucumber sheet: **frameWidth 48, frameHeight 56**, 4 frames horizontal  
+  `0 idle · 1 bob · 2 blink · 3 charge`
+- Torpedo: **16×10**, 3 frames  
+- After changing frames, keep `preload()` / `createAnims()` in sync in `game.js`.
+
+## Verify before you claim done
+
+1. Local: fire a long arc (`aim ≈ -1.2`, power high) — must explode and return to `aim`; `hasProj` false; no leftover sprites.
+2. Force-tick loop if needed:
+   ```js
+   s.fire(); for (let i=0;i<300;i++){ s.update(i*16,16); if(!s.projectile) break; }
+   s.game.step(performance.now(), 16);
+   ```
+3. Push `main` → wait for Vercel → compare live `game.js` (and new assets) SHA256 to local.
+4. Dump QA frames (aim / charge / mid-flight / after) and **look at the pixels** — don’t trust vision models that invent other games.
+
+## Code style
+
+- Keep it one-page-game simple: vanilla JS IIFE in `game.js`, no framework creep unless Gary asks.
+- Prefer small surgical edits; don’t rewrite the bitmask sim when adding a weapon.
+- Commits: short imperative subject; mention user-visible behaviour.
+- Never commit secrets. No need for env files for the static site.
+
+## Roadmap (suggested order)
+
+1. More weapons (depth charge, sticky tubules) — same bitmask collide/explode path  
+2. Stronger cucumber sheets / facing walk frames  
+3. PeerJS 2P online  
+4. Optional: Matter only for non-terrain debris — **not** for digging
+
+## Owner prefs
+
+- Gary: casual, concise, no waffle; fetch docs before guessing tool setup.
+- Keep the name **Gamey** through theme changes.
+- Prefer team alias live URL only when reporting links.
