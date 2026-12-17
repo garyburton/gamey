@@ -1,6 +1,6 @@
 # Gamey
 
-Turn-based artillery (Worms-style) in the browser. Destructible terrain, wind, bazooka, hot-seat 2 players.
+Bioluminescent **sea cucumber** artillery in the browser (Worms-style). Underwater currents, destructible seabed, hot-seat 2 players. Built with **Phaser 4**.
 
 ## Play
 
@@ -13,11 +13,19 @@ python3 -m http.server 8080
 # http://127.0.0.1:8080
 ```
 
-**Controls:** mouse aim · hold Space / charge button to power · release to fire · `A`/`D` aim · `R` new map
+**Controls**
+- Tap / mouse aim · hold Fire / Space to charge · release to shoot
+- D-pad / `A``D``W``S` aim · nudge buttons · `R` new map
+- Pinch / scroll / `+``-` zoom · `0` or ⊡ recenter on active cucumber
+
+## Stack
+
+- Phaser 4.3 (WebGL lighting, glow filters, camera, particles)
+- Custom bitmask terrain + ballistics (Matter/Arcade don’t give Worms-style diggable dirt)
 
 ## Status
 
-Spike 001 — terrain + ballistics validated. Next: more weapons, then online (PeerJS).
+Phaser migration + cucumber reskin. Next: more weapons, then online (PeerJS).
 
 ## Repo
 
