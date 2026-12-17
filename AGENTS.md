@@ -108,9 +108,10 @@ Regenerate sheets with a small script (Pillow) or edit PNGs in place:
 ## Roadmap (suggested order)
 
 1. ~~More weapons (depth charge, sticky tubules)~~ — shipped  
-2. Stronger cucumber sheets / facing walk frames  
-3. PeerJS 2P online  
-4. Optional: Matter only for non-terrain debris — **not** for digging
+2. ~~Underwater look: flora, current-sway seaweed, voxel debris~~ — shipped  
+3. Stronger cucumber sheets / facing walk frames  
+4. PeerJS 2P online (parked until look feels right)  
+5. Optional: Matter only for non-terrain debris — **not** for digging
 
 ### Weapons
 

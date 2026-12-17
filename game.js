@@ -98,6 +98,11 @@
       this.terrainDirty = true;
       this.terrainKey = 'terrain';
       this.weaponIndex = 0;
+      this.mat = new Uint8Array(W * H); // 0 air, 1 sand, 2 rock, 3 coral, 4 shellbed
+      this.flora = [];
+      this.debris = [];
+      this.t = 0;
+      this.terrainSeed = 0;
       this.createAnims();
       this.refreshWeaponUI();
 
@@ -127,6 +132,7 @@
       }).setDepth(5);
 
       this.cukeLights = [];
+      this.floraGfx = this.add.graphics().setDepth(8);
       this.aimGfx = this.add.graphics().setDepth(20);
       this.fxGfx = this.add.graphics().setDepth(15);
       this.hudGfx = this.add.graphics().setDepth(30);
@@ -185,35 +191,150 @@
     }
 
     generateTerrain(seed = Math.random() * 1e6) {
+      this.terrainSeed = seed;
       this.mask.fill(0);
+      this.mat.fill(0);
       const waterY = H - 40;
       for (let x = 0; x < W; x++) {
         const n = fbm((x + seed) * 0.004);
-        const hill = 170 + n * 230 + Math.sin((x + seed) * 0.012) * 36;
-        const top = Math.max(90, Math.min(H - 90, hill | 0));
-        for (let y = top; y < H; y++) this.setSolid(x, y, 1);
-        if (n > 0.7) this.carveCircle(x, top + 36 + (n * 24) | 0, 16 + (n * 10) | 0);
+        const n2 = fbm((x + seed) * 0.011 + 40);
+        const hill = 165 + n * 235 + Math.sin((x + seed) * 0.012) * 36;
+        const top = Math.max(88, Math.min(H - 88, hill | 0));
+        for (let y = top; y < H; y++) {
+          this.setSolid(x, y, 1);
+          const depth = (y - top) / Math.max(1, H - top);
+          let m = 1; // sand
+          if (depth > 0.22 && n2 > 0.55) m = 2; // rock band
+          if (depth < 0.12 && n > 0.62 && (x % 17) > 8) m = 3; // coral near surface
+          if (y > waterY - 6) m = 1;
+          // shell beds on gentle flats
+          if (depth < 0.08 && n2 < 0.35 && (noise1(x * 0.2 + seed) > 0.72)) m = 4;
+          this.mat[this.idx(x, y)] = m;
+        }
+        if (n > 0.72) this.carveCircle(x, top + 36 + (n * 24) | 0, 14 + (n * 10) | 0, false);
+      }
+      // coral boulder clusters
+      for (let k = 0; k < 9; k++) {
+        const cx = (80 + noise1(seed + k * 9.1) * (W - 160)) | 0;
+        if (Math.abs(cx - 140) < 70 || Math.abs(cx - (W - 140)) < 70) continue;
+        let top = 0;
+        for (let y = 0; y < H; y++) if (this.solid(cx, y)) { top = y; break; }
+        if (!top) continue;
+        const rr = 10 + (noise1(seed + k) * 14) | 0;
+        for (let dy = -rr; dy <= 2; dy++) for (let dx = -rr; dx <= rr; dx++) {
+          if (dx * dx + dy * dy > rr * rr) continue;
+          const x = cx + dx, y = top + dy;
+          if (x < 1 || x >= W - 1 || y < 1 || y >= H) continue;
+          this.setSolid(x, y, 1);
+          this.mat[this.idx(x, y)] = 3;
+        }
       }
       for (const sx of [140, W - 140]) {
         for (let dx = -52; dx <= 52; dx++) {
           const x = sx + dx;
           if (x < 0 || x >= W) continue;
-          for (let y = 0; y < H; y++) this.setSolid(x, y, 0);
+          for (let y = 0; y < H; y++) { this.setSolid(x, y, 0); this.mat[this.idx(x, y)] = 0; }
           const padTop = waterY - 120;
-          for (let y = padTop; y < H; y++) this.setSolid(x, y, 1);
+          for (let y = padTop; y < H; y++) {
+            this.setSolid(x, y, 1);
+            this.mat[this.idx(x, y)] = y > waterY - 8 ? 1 : 2;
+          }
         }
       }
+      this.placeFlora();
       this.paintTerrain();
     }
 
-    carveCircle(cx, cy, r) {
-      const r2 = r * r;
-      const x0 = Math.max(0, (cx - r) | 0), x1 = Math.min(W - 1, (cx + r) | 0);
-      const y0 = Math.max(0, (cy - r) | 0), y1 = Math.min(H - 1, (cy + r) | 0);
-      for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
-        const dx = x - cx, dy = y - cy;
-        if (dx * dx + dy * dy <= r2) this.setSolid(x, y, 0);
+    surfaceY(x) {
+      x = Phaser.Math.Clamp(x | 0, 0, W - 1);
+      for (let y = 0; y < H; y++) if (this.solid(x, y)) return y;
+      return H - 1;
+    }
+
+    placeFlora() {
+      this.flora = [];
+      const seed = this.terrainSeed;
+      for (let x = 18; x < W - 18; x += 7) {
+        if (Math.abs(x - 140) < 58 || Math.abs(x - (W - 140)) < 58) continue;
+        const y = this.surfaceY(x);
+        if (y < 100 || y > H - 50) continue;
+        const r = noise1(x * 0.17 + seed);
+        if (r > 0.55) {
+          // seaweed
+          this.flora.push({
+            kind: 'weed', x, y, h: 28 + (noise1(x + seed) * 46) | 0,
+            phase: noise1(x * 0.3) * Math.PI * 2,
+            shade: 0.75 + noise1(x * 0.5) * 0.35,
+            blades: 2 + (noise1(seed + x) * 3) | 0,
+          });
+        } else if (r > 0.38) {
+          this.flora.push({
+            kind: 'anemone', x, y, h: 10 + (noise1(x * 2) * 10) | 0,
+            phase: noise1(x * 0.9) * Math.PI * 2,
+            hue: noise1(x + 3) > 0.5 ? 0 : 1,
+          });
+        } else if (r > 0.22) {
+          this.flora.push({
+            kind: 'shell', x: x + (noise1(x) * 4 - 2), y,
+            phase: noise1(x) * Math.PI, size: 3 + (noise1(x * 1.3) * 4) | 0,
+          });
+        }
       }
+      // denser weed beds in coral mat zones
+      for (let x = 20; x < W - 20; x += 5) {
+        const y = this.surfaceY(x);
+        if (this.mat[this.idx(x, y)] !== 3) continue;
+        if (noise1(x * 0.4 + seed) < 0.45) continue;
+        this.flora.push({
+          kind: 'weed', x, y, h: 36 + (noise1(x) * 40) | 0,
+          phase: noise1(x * 1.1) * Math.PI * 2,
+          shade: 0.9, blades: 3,
+        });
+      }
+    }
+
+    cullFlora() {
+      this.flora = this.flora.filter(f => {
+        const x = f.x | 0;
+        const sy = this.surfaceY(x);
+        // keep if still near solid ground (base not fully carved away)
+        if (!this.solid(x, Math.min(H - 1, sy))) {
+          // maybe base dropped — snap down if nearby solid within 12px
+          let found = -1;
+          for (let y = sy; y < Math.min(H, sy + 14); y++) if (this.solid(x, y)) { found = y; break; }
+          if (found < 0) return false;
+          f.y = found;
+          return true;
+        }
+        f.y = sy;
+        return true;
+      });
+    }
+
+    matColor(m, x, y, top) {
+      const n = noise1(x * 0.37 + y * 0.21 + this.terrainSeed * 0.001);
+      const depth = Math.min(1, (y - top) / 90);
+      if (m === 3) { // coral
+        const warm = n > 0.5;
+        return warm
+          ? [(210 - depth * 40) | 0, (90 + n * 40) | 0, (130 + n * 50) | 0]
+          : [(70 + n * 40) | 0, (160 - depth * 30) | 0, (150 + n * 40) | 0];
+      }
+      if (m === 2) { // rock
+        const g = (70 + n * 35 - depth * 15) | 0;
+        return [g + 10, g + 18, g + 22];
+      }
+      if (m === 4) { // shell bed
+        return [(210 - depth * 20) | 0, (190 - depth * 20) | 0, (160 - depth * 10) | 0];
+      }
+      // sand strata
+      const band = ((y / 5) | 0) % 3;
+      const base = 175 - depth * 35 + band * 8;
+      return [
+        (base + 30 + n * 20) | 0,
+        (base + 10 + n * 15) | 0,
+        (base - 40 + n * 10) | 0,
+      ];
     }
 
     paintTerrain() {
@@ -222,34 +343,58 @@
       const ctx = canvas.getContext('2d');
       const img = ctx.createImageData(W, H);
       const d = img.data;
-      const sandY = H - 40;
+      const seed = this.terrainSeed;
+      // precompute tops for rim lighting
+      const tops = new Int16Array(W);
+      for (let x = 0; x < W; x++) tops[x] = this.surfaceY(x);
+
       for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
         const i = (y * W + x) * 4;
         if (!this.solid(x, y)) {
-          // brighter water column (readable underwater, not black void)
           const t = y / H;
-          d[i] = (70 + t * 30) | 0;
-          d[i + 1] = (150 + t * 35) | 0;
-          d[i + 2] = (190 + t * 25) | 0;
-          d[i + 3] = 255;
+          // deep water gradient + soft caustics
+          let r = 48 + t * 45;
+          let g = 118 + t * 55;
+          let b = 168 + t * 40;
+          const cau = Math.sin((x + seed * 0.01) * 0.09 + y * 0.045) * Math.sin(x * 0.035 - y * 0.02);
+          const spark = Math.max(0, cau) * 28;
+          r += spark * 0.35; g += spark * 0.7; b += spark;
+          // slight murk near seabed
+          if (y > tops[x] - 30 && tops[x] < H - 1) {
+            const near = 1 - Math.min(1, (tops[x] - y) / 30);
+            r = r * (1 - near * 0.15) + 90 * near * 0.15;
+            g = g * (1 - near * 0.1) + 130 * near * 0.1;
+          }
+          d[i] = r | 0; d[i + 1] = g | 0; d[i + 2] = b | 0; d[i + 3] = 255;
           continue;
         }
-        const depth = Math.min(1, (y - 80) / 400);
-        // rocky seabed / sand — keep midtones so lighting isn't required
-        if (y > sandY - 8) {
-          d[i] = (230 - depth * 30) | 0;
-          d[i + 1] = (200 - depth * 25) | 0;
-          d[i + 2] = (110 - depth * 15) | 0;
-        } else {
-          d[i] = (95 + depth * 35) | 0;
-          d[i + 1] = (145 + depth * 25) | 0;
-          d[i + 2] = (105 + depth * 20) | 0;
+        const top = tops[x];
+        const m = this.mat[this.idx(x, y)] || 1;
+        let [r, g, b] = this.matColor(m, x, y, top);
+        // fake directional light from top-left (pseudo-3D pixel face)
+        const up = !this.solid(x, y - 1);
+        const left = !this.solid(x - 1, y);
+        const right = !this.solid(x + 1, y);
+        if (up) { r = Math.min(255, r + 42); g = Math.min(255, g + 38); b = Math.min(255, b + 28); }
+        else if (left) { r = Math.min(255, r + 18); g = Math.min(255, g + 16); b = Math.min(255, b + 12); }
+        else if (right) { r = Math.max(0, r - 22); g = Math.max(0, g - 20); b = Math.max(0, b - 18); }
+        else {
+          // interior darken slightly with depth into dirt
+          const buried = Math.min(1, (y - top) / 50);
+          r = (r * (1 - buried * 0.18)) | 0;
+          g = (g * (1 - buried * 0.18)) | 0;
+          b = (b * (1 - buried * 0.18)) | 0;
         }
-        d[i + 3] = 255;
-        if (!this.solid(x, y - 1)) {
-          // bioluminescent algae rim
-          d[i] = 60; d[i + 1] = 235; d[i + 2] = 190;
+        // bioluminescent algae rim on top surface
+        if (up) {
+          if (m === 3) { r = 255; g = 140; b = 200; }
+          else { r = Math.min(255, 70 + (r * 0.25) | 0); g = Math.min(255, 230); b = Math.min(255, 200); }
         }
+        // speckles
+        if ((noise1(x * 1.7 + y * 2.3) > 0.92) && m === 1) {
+          r = Math.min(255, r + 25); g = Math.min(255, g + 15);
+        }
+        d[i] = r; d[i + 1] = g; d[i + 2] = b; d[i + 3] = 255;
       }
       ctx.putImageData(img, 0, 0);
       if (this.textures.exists(this.terrainKey)) this.textures.remove(this.terrainKey);
@@ -257,8 +402,89 @@
       this.terrainImage.setTexture(this.terrainKey);
       this.terrainImage.setDisplaySize(W, H);
       this.terrainImage.setAlpha(1);
-      // Terrain stays unlit so the seabed stays readable; cukes carry their own glow
       this.terrainImage.setLighting(false);
+    }
+
+    carveCircle(cx, cy, r, spawnDebris = false) {
+      const r2 = r * r;
+      const x0 = Math.max(0, (cx - r) | 0), x1 = Math.min(W - 1, (cx + r) | 0);
+      const y0 = Math.max(0, (cy - r) | 0), y1 = Math.min(H - 1, (cy + r) | 0);
+      const removed = [];
+      for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+        const dx = x - cx, dy = y - cy;
+        if (dx * dx + dy * dy > r2) continue;
+        if (!this.solid(x, y)) continue;
+        const m = this.mat[this.idx(x, y)] || 1;
+        if (spawnDebris && ((x + y) % 3 === 0)) removed.push({ x, y, m });
+        this.setSolid(x, y, 0);
+        this.mat[this.idx(x, y)] = 0;
+      }
+      if (spawnDebris) this.spawnVoxelDebris(cx, cy, removed);
+      this.cullFlora();
+    }
+
+    spawnVoxelDebris(cx, cy, removed) {
+      const max = 48;
+      const step = Math.max(1, (removed.length / max) | 0);
+      for (let i = 0; i < removed.length; i += step) {
+        const cell = removed[i];
+        const [cr, cg, cb] = this.matColor(cell.m, cell.x, cell.y, cell.y);
+        const ang = Math.atan2(cell.y - cy, cell.x - cx) + (Math.random() - 0.5) * 0.8;
+        const spd = 1.2 + Math.random() * 3.5;
+        this.debris.push({
+          x: cell.x, y: cell.y,
+          vx: Math.cos(ang) * spd + this.current * 8,
+          vy: Math.sin(ang) * spd - 1.5 - Math.random() * 2,
+          rot: Math.random() * Math.PI, vr: (Math.random() - 0.5) * 0.25,
+          size: 2 + (Math.random() * 4) | 0,
+          r: cr, g: cg, b: cb,
+          life: 50 + (Math.random() * 40) | 0,
+          bounce: 1,
+        });
+      }
+    }
+
+    updateDebris(dtScale) {
+      for (const d of this.debris) {
+        d.vy += GRAVITY * 0.9 * dtScale;
+        d.vx += this.current * 0.35 * dtScale;
+        d.x += d.vx * dtScale;
+        d.y += d.vy * dtScale;
+        d.rot += d.vr * dtScale;
+        d.life -= dtScale;
+        if (d.bounce && d.y > 0 && this.solid(d.x, d.y)) {
+          d.y -= 2; d.vy *= -0.35; d.vx *= 0.7; d.bounce = 0;
+        }
+      }
+      this.debris = this.debris.filter(d => d.life > 0 && d.y < H + 20);
+    }
+
+    drawVoxel(fx, d) {
+      const s = d.size;
+      const alpha = Math.max(0, Math.min(1, d.life / 35));
+      // pseudo-3D block: top + left + right faces (fake light from top-left)
+      const cos = Math.cos(d.rot), sin = Math.sin(d.rot);
+      const hx = s * 0.55, hy = s * 0.35;
+      const x = d.x, y = d.y;
+      const top = Phaser.Display.Color.GetColor(
+        Math.min(255, (d.r + 50) | 0), Math.min(255, (d.g + 45) | 0), Math.min(255, (d.b + 35) | 0)
+      );
+      const left = Phaser.Display.Color.GetColor(d.r, d.g, d.b);
+      const right = Phaser.Display.Color.GetColor(
+        Math.max(0, (d.r * 0.55) | 0), Math.max(0, (d.g * 0.55) | 0), Math.max(0, (d.b * 0.55) | 0)
+      );
+      // top face parallelogram
+      fx.fillStyle(top, alpha);
+      fx.fillTriangle(x, y - hy, x + hx, y, x, y + hy * 0.15);
+      fx.fillTriangle(x, y - hy, x, y + hy * 0.15, x - hx, y);
+      // left face
+      fx.fillStyle(left, alpha);
+      fx.fillTriangle(x - hx, y, x, y + hy * 0.15, x - hx * 0.2, y + s);
+      fx.fillTriangle(x, y + hy * 0.15, x + 0.2, y + s, x - hx * 0.2, y + s);
+      // right face
+      fx.fillStyle(right, alpha);
+      fx.fillTriangle(x + hx, y, x + hx * 0.2, y + s, x, y + hy * 0.15);
+      fx.fillTriangle(x, y + hy * 0.15, x + hx * 0.2, y + s, x + 0.2, y + s);
     }
 
     clearLight(light) {
@@ -492,7 +718,7 @@
 
     explode(x, y, radius = 28, damage = 45) {
       this.clearProjectile();
-      this.carveCircle(x, y, radius);
+      this.carveCircle(x, y, radius, true);
       this.paintTerrain();
       this.burst(x, y, 0xfff0a8, 22);
       this.burst(x, y, 0x7dffd2, 14);
@@ -615,6 +841,7 @@
       this.phase = 'aim';
       this.clearProjectile();
       this.particles = [];
+      this.debris = [];
       this.power = 0;
       this.charging = false;
       ui.firePad.classList.remove('held');
@@ -625,6 +852,7 @@
     update(_t, dtMs) {
       const dt = Math.min(0.05, dtMs / 1000);
       const dtScale = dt * 60;
+      this.t += dt;
 
       if (this.phase === 'aim') {
         if (keys['a'] || keys['arrowleft'] || aimHold.left) this.aim -= AIM_SPEED * dtScale;
@@ -655,9 +883,77 @@
         p.x += p.vx; p.y += p.vy; p.vy += 0.12; p.life -= 1;
       }
       this.particles = this.particles.filter(p => p.life > 0);
+      this.updateDebris(dtScale);
+
+      // bubble drift follows current
+      if (this.bubbleEmitter && this.bubbleEmitter.particleEmitters) {
+        /* phaser 4 emitter speedX bias via frequency already; set particle x accel approx */
+      }
+      if (this.bubbleEmitter) {
+        try { this.bubbleEmitter.speedX = { min: -10 + this.current * 120, max: 10 + this.current * 120 }; } catch (_) {}
+      }
 
       for (const c of this.cukes) if (c.alive) this.syncCuke(c);
+      this.drawFlora();
       this.drawOverlay();
+    }
+
+    drawFlora() {
+      const g = this.floraGfx;
+      g.clear();
+      const cur = this.current;
+      const curAmp = 18 + Math.abs(cur) * 220;
+      for (const f of this.flora) {
+        if (f.kind === 'weed') {
+          for (let b = 0; b < f.blades; b++) {
+            const baseX = f.x + (b - (f.blades - 1) / 2) * 3.2;
+            let x = baseX;
+            let y = f.y;
+            const segs = 6;
+            const bladePhase = f.phase + b * 0.7;
+            g.lineStyle(2.2, Phaser.Display.Color.GetColor(
+              (20 * f.shade) | 0, (110 + 80 * f.shade) | 0, (70 + 40 * f.shade) | 0
+            ), 0.92);
+            g.beginPath();
+            g.moveTo(x, y);
+            for (let s = 1; s <= segs; s++) {
+              const t = s / segs;
+              const sway = cur * curAmp * t * t + Math.sin(this.t * (1.6 + Math.abs(cur) * 4) + bladePhase) * (4 + Math.abs(cur) * 28) * t;
+              x = baseX + sway;
+              y = f.y - f.h * t;
+              g.lineTo(x, y);
+            }
+            g.strokePath();
+            // tip glow
+            g.fillStyle(0x7dffd2, 0.35 + Math.abs(cur) * 0.4);
+            g.fillCircle(x, y, 1.6);
+          }
+        } else if (f.kind === 'anemone') {
+          const cols = f.hue ? [0xff7ab0, 0xffd0e8] : [0xffb070, 0xffe0a8];
+          for (let k = 0; k < 7; k++) {
+            const ang = -Math.PI / 2 + (k - 3) * 0.22;
+            const sway = cur * 35 + Math.sin(this.t * 2.4 + f.phase + k) * (3 + Math.abs(cur) * 16);
+            const len = f.h + (k % 2) * 3;
+            const tx = f.x + Math.cos(ang) * len * 0.35 + sway * 0.15;
+            const ty = f.y + Math.sin(ang) * len - 2;
+            g.lineStyle(2, cols[0], 0.9);
+            g.beginPath(); g.moveTo(f.x, f.y - 1); g.lineTo(tx, ty); g.strokePath();
+            g.fillStyle(cols[1], 0.85);
+            g.fillCircle(tx, ty, 1.8);
+          }
+          g.fillStyle(0x5a3040, 0.9);
+          g.fillCircle(f.x, f.y, 3);
+        } else if (f.kind === 'shell') {
+          g.lineStyle(1.5, 0xf2e2c0, 0.95);
+          g.beginPath();
+          g.arc(f.x, f.y - 1, f.size, Math.PI * 0.15, Math.PI * 0.85, false);
+          g.strokePath();
+          g.lineStyle(1, 0xd4b48a, 0.8);
+          g.beginPath();
+          g.arc(f.x, f.y - 1, f.size * 0.55, Math.PI * 0.2, Math.PI * 0.8, false);
+          g.strokePath();
+        }
+      }
     }
 
     drawOverlay() {
@@ -710,6 +1006,7 @@
         fx.fillStyle(p.color, Math.max(0, p.life / 40));
         fx.fillRect(p.x, p.y, 3, 3);
       }
+      for (const d of this.debris) this.drawVoxel(fx, d);
 
       // current widget (screen space via scroll factor 0)
       const hud = this.hudGfx;

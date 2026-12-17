@@ -26,7 +26,7 @@ python3 -m http.server 8080
 
 ## Status
 
-Weapons: Torpedo, Depth Charge, Sticky Tubules (tap Weapon / ⚔ / `Q` / `1–3`). Next: PeerJS online.
+Underwater look pass: material terrain (sand/rock/coral/shell beds), swaying seaweed + anemones/shells, shaded voxel debris on digs. Weapons: Torpedo / Depth Charge / Sticky Tubules. PeerJS online later.
 
 Agents working on this repo: see **[AGENTS.md](./AGENTS.md)** (architecture, pitfalls, verify steps).
 
