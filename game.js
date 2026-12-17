@@ -4,7 +4,7 @@
   const H = 540;
   const GRAVITY = 0.16;
   const MAX_POWER = 14;
-  const BODY_R = 10;
+  const BODY_R = 14;
   const TURN_TIME = 30;
   const AIM_SPEED = 0.045;
   const ZOOM_MIN = 1;
@@ -37,31 +37,74 @@
     return v;
   }
 
-  function makeCucumberTexture(scene, key, color, glowColor) {
-    const g = scene.make.graphics({ x: 0, y: 0, add: false });
-    const w = 28, h = 40;
-    // body
-    g.fillStyle(color, 1);
-    g.fillEllipse(w / 2, h / 2 + 2, 18, 28);
-    // ridges
-    g.lineStyle(2, 0x000000, 0.25);
-    for (let i = 0; i < 4; i++) {
-      const yy = 10 + i * 6;
-      g.strokeEllipse(w / 2, yy, 14 - i, 4);
+  function makeCucumberTexture(scene, key, bodyHex, glowHex) {
+    // Crisp pixel sea cucumber (not a soft ellipse blob)
+    const w = 32, h = 48;
+    const canvas = document.createElement('canvas');
+    canvas.width = w; canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    const img = ctx.createImageData(w, h);
+    const d = img.data;
+    const br = (bodyHex >> 16) & 255, bg = (bodyHex >> 8) & 255, bb = bodyHex & 255;
+    const gr = (glowHex >> 16) & 255, gg = (glowHex >> 8) & 255, gb = glowHex & 255;
+
+    function set(x, y, r, g, b, a = 255) {
+      if (x < 0 || y < 0 || x >= w || y >= h) return;
+      const i = (y * w + x) * 4;
+      d[i] = r; d[i + 1] = g; d[i + 2] = b; d[i + 3] = a;
     }
-    // tube feet bumps
-    g.fillStyle(glowColor, 1);
-    for (let i = 0; i < 5; i++) {
-      g.fillCircle(6, 12 + i * 5, 2);
-      g.fillCircle(22, 12 + i * 5, 2);
+    function shade(t) {
+      // t 0=shadow 1=mid 2=highlight
+      const k = t === 0 ? 0.55 : t === 2 ? 1.25 : 1;
+      return [
+        Math.min(255, (br * k) | 0),
+        Math.min(255, (bg * k) | 0),
+        Math.min(255, (bb * k) | 0),
+      ];
     }
-    // mouth tentacles
-    g.fillStyle(0xffffff, 0.85);
-    g.fillCircle(w / 2 - 4, 8, 2.2);
-    g.fillCircle(w / 2 + 4, 8, 2.2);
-    g.fillCircle(w / 2, 6, 2.4);
-    g.generateTexture(key, w, h);
-    g.destroy();
+
+    // Vertical cucumber body with scalloped silhouette + ridges
+    for (let y = 6; y < 44; y++) {
+      const along = (y - 6) / 38;
+      const flare = Math.sin(along * Math.PI) * 0.35 + 0.65;
+      const half = (5.5 + flare * 5) | 0;
+      const ridge = ((y / 3) | 0) % 2;
+      for (let x = 16 - half; x <= 16 + half; x++) {
+        const nx = (x - 16) / half;
+        let t = 1;
+        if (nx < -0.35) t = 0;
+        else if (nx > 0.25) t = 2;
+        if (ridge && Math.abs(nx) < 0.85) t = nx < 0 ? 0 : 1;
+        const [r, g, b] = shade(t);
+        set(x, y, r, g, b);
+      }
+      // outline
+      set(16 - half - 1, y, 20, 20, 30);
+      set(16 + half + 1, y, 20, 20, 30);
+    }
+    // bioluminescent papillae / tube feet
+    for (let i = 0; i < 6; i++) {
+      const yy = 10 + i * 5;
+      set(16 - 7, yy, gr, gg, gb);
+      set(16 - 8, yy, gr, gg, gb);
+      set(16 + 7, yy, gr, gg, gb);
+      set(16 + 8, yy, gr, gg, gb);
+      set(16 - 7, yy - 1, Math.min(255, gr + 40), Math.min(255, gg + 40), Math.min(255, gb + 40));
+      set(16 + 7, yy - 1, Math.min(255, gr + 40), Math.min(255, gg + 40), Math.min(255, gb + 40));
+    }
+    // oral tentacle crown
+    const tips = [[16, 3], [13, 4], [19, 4], [11, 6], [21, 6], [15, 5], [17, 5]];
+    for (const [tx, ty] of tips) {
+      set(tx, ty, gr, gg, gb);
+      set(tx, ty + 1, 245, 245, 255);
+    }
+    // eye spots (readable face)
+    set(13, 12, 255, 255, 255); set(14, 12, 20, 20, 30);
+    set(18, 12, 255, 255, 255); set(19, 12, 20, 20, 30);
+
+    ctx.putImageData(img, 0, 0);
+    if (scene.textures.exists(key)) scene.textures.remove(key);
+    scene.textures.addCanvas(key, canvas);
   }
 
   class MainScene extends Phaser.Scene {
@@ -89,14 +132,14 @@
       makeCucumberTexture(this, 'cuke-red', 0xff5a5f, 0x7dffd2);
       makeCucumberTexture(this, 'cuke-blue', 0x4da3ff, 0xfff27a);
 
-      this.lights.enable().setAmbientColor(0x0a1a2e);
-      this.cameras.main.setBackgroundColor(0x041018);
+      this.lights.enable().setAmbientColor(0x6a8aaa);
+      this.cameras.main.setBackgroundColor(0x14344c);
       this.cameras.main.setBounds(0, 0, W, H);
       this.cameras.main.setZoom(1);
 
-      // soft underwater haze on camera
+      // light underwater haze — keep readable, not crushed black
       if (this.renderer.type === Phaser.WEBGL) {
-        this.cameras.main.filters.external.addVignette(0.5, 0.55, 0.75, 0.35);
+        this.cameras.main.filters.external.addVignette(0.5, 0.55, 0.9, 0.18);
       }
 
       const pg = this.make.graphics({ add: false });
@@ -188,29 +231,29 @@
       for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
         const i = (y * W + x) * 4;
         if (!this.solid(x, y)) {
-          // water column
+          // brighter water column (readable underwater, not black void)
           const t = y / H;
-          d[i] = (8 + t * 20) | 0;
-          d[i + 1] = (24 + t * 50) | 0;
-          d[i + 2] = (40 + t * 70) | 0;
+          d[i] = (30 + t * 35) | 0;
+          d[i + 1] = (90 + t * 55) | 0;
+          d[i + 2] = (130 + t * 50) | 0;
           d[i + 3] = 255;
           continue;
         }
         const depth = Math.min(1, (y - 80) / 400);
-        // rocky seabed / sand
+        // rocky seabed / sand — keep midtones so lighting isn't required
         if (y > sandY - 8) {
-          d[i] = (180 - depth * 40) | 0;
-          d[i + 1] = (150 - depth * 30) | 0;
-          d[i + 2] = (70 - depth * 20) | 0;
+          d[i] = (210 - depth * 40) | 0;
+          d[i + 1] = (180 - depth * 30) | 0;
+          d[i + 2] = (95 - depth * 20) | 0;
         } else {
-          d[i] = (40 + depth * 30) | 0;
-          d[i + 1] = (90 + depth * 20) | 0;
-          d[i + 2] = (70 + depth * 10) | 0;
+          d[i] = (70 + depth * 40) | 0;
+          d[i + 1] = (120 + depth * 30) | 0;
+          d[i + 2] = (95 + depth * 20) | 0;
         }
         d[i + 3] = 255;
         if (!this.solid(x, y - 1)) {
           // bioluminescent algae rim
-          d[i] = 40; d[i + 1] = 220; d[i + 2] = 180;
+          d[i] = 60; d[i + 1] = 235; d[i + 2] = 190;
         }
       }
       ctx.putImageData(img, 0, 0);
@@ -218,7 +261,9 @@
       this.textures.addCanvas(this.terrainKey, canvas);
       this.terrainImage.setTexture(this.terrainKey);
       this.terrainImage.setDisplaySize(W, H);
-      this.terrainImage.setLighting(true);
+      this.terrainImage.setAlpha(1);
+      // Terrain stays unlit so the seabed stays readable; cukes carry their own glow
+      this.terrainImage.setLighting(false);
     }
 
     placeCukes() {
@@ -235,14 +280,15 @@
         { x: W - 140, team: 1, name: 'Blue', tex: 'cuke-blue', glow: 0xfff27a },
       ];
       for (const s of specs) {
-        const sprite = this.add.image(s.x, padY, s.tex).setDepth(10);
-        sprite.setLighting(true);
+        const sprite = this.add.image(s.x, padY, s.tex).setDepth(10).setScale(1.35);
+        // Fullbright sprite + soft glow (avoid Lights pipeline crushing them to blobs)
+        sprite.setLighting(false);
         if (this.renderer.type === Phaser.WEBGL) {
           sprite.enableFilters();
-          sprite.filters.internal.addGlow(s.glow, 3, 0, 1, true).setPaddingOverride(null);
+          sprite.filters.internal.addGlow(s.glow, 1.6, 0, 0.55, true).setPaddingOverride(null);
         }
-        const light = this.lights.addLight(s.x, padY, 120, s.glow, 1.4);
-        const point = this.add.pointlight(s.x, padY, s.glow, 70, 0.55, 0.08).setDepth(9);
+        const light = this.lights.addLight(s.x, padY, 90, s.glow, 0.7);
+        const point = this.add.pointlight(s.x, padY, s.glow, 48, 0.35, 0.12).setDepth(9);
         const cuke = {
           x: s.x, y: padY, vx: 0, vy: 0, hp: 100, team: s.team, alive: true,
           name: s.name, glow: s.glow, sprite, light, point,
@@ -262,9 +308,9 @@
       c.sprite.setAlpha(c.alive ? 1 : 0);
       c.light.setPosition(c.x, c.y);
       c.point.setPosition(c.x, c.y);
-      const intensity = c.alive ? 0.45 + 0.35 * Math.sin(this.time.now * 0.004 + c.team) : 0;
+      const intensity = c.alive ? 0.28 + 0.18 * Math.sin(this.time.now * 0.004 + c.team) : 0;
       c.point.intensity = intensity;
-      c.light.intensity = c.alive ? 1.2 + intensity : 0;
+      c.light.intensity = c.alive ? 0.55 + intensity : 0;
     }
 
     dropCuke(c) {
