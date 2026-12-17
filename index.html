@@ -70,6 +70,11 @@
       min-height: 36px;
     }
     .ghost-btn:active { filter: brightness(1.2); }
+    .weapon-pill {
+      cursor: pointer; font: inherit; color: inherit;
+      appearance: none; -webkit-appearance: none;
+    }
+    .weapon-pill:active { filter: brightness(1.15); }
     #stage {
       position: relative;
       border-radius: 12px;
@@ -202,7 +207,7 @@
       <div class="pills">
         <div class="pill" id="turnPill">Turn: <strong>Red</strong></div>
         <div class="pill">Current: <strong id="windLabel">→ 0</strong></div>
-        <div class="pill desk-only">Weapon: <strong>Torpedo</strong></div>
+        <button type="button" class="pill weapon-pill" id="weaponBtn" title="Cycle weapon (Q / 1-3)">Weapon: <strong id="weaponLabel">Torpedo</strong></button>
         <button id="resetBtn" class="ghost-btn" type="button">New map</button>
       </div>
     </header>
@@ -240,7 +245,7 @@
         <button type="button" class="ctl spacer" tabindex="-1"></button>
         <button type="button" class="ctl spacer" tabindex="-1"></button>
         <button type="button" class="ctl spacer" tabindex="-1"></button>
-        <button type="button" class="ctl spacer" tabindex="-1"></button>
+        <button type="button" class="ctl" id="weaponCycle" aria-label="Next weapon" title="Next weapon">⚔</button>
         <button type="button" class="ctl" aria-label="Nudge left" data-nudge="-1">⟲</button>
         <button type="button" class="ctl" aria-label="Nudge right" data-nudge="1">⟳</button>
         <button type="button" class="ctl spacer" tabindex="-1"></button>

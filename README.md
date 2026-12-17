@@ -26,7 +26,7 @@ python3 -m http.server 8080
 
 ## Status
 
-Phaser migration + cucumber reskin + sprite sheets. Next: more weapons, then online (PeerJS).
+Weapons: Torpedo, Depth Charge, Sticky Tubules (tap Weapon / ⚔ / `Q` / `1–3`). Next: PeerJS online.
 
 Agents working on this repo: see **[AGENTS.md](./AGENTS.md)** (architecture, pitfalls, verify steps).
 

@@ -33,6 +33,8 @@ assets/
   cuke-red.png  # 4×48×56 spritesheet: idle, bob, blink, charge
   cuke-blue.png
   torpedo.png   # 3×16×10 spin frames
+  depth-charge.png  # 3×14×14
+  sticky.png        # 3×12×12
 README.md
 AGENTS.md       # this file
 ```
@@ -105,10 +107,20 @@ Regenerate sheets with a small script (Pillow) or edit PNGs in place:
 
 ## Roadmap (suggested order)
 
-1. More weapons (depth charge, sticky tubules) — same bitmask collide/explode path  
+1. ~~More weapons (depth charge, sticky tubules)~~ — shipped  
 2. Stronger cucumber sheets / facing walk frames  
 3. PeerJS 2P online  
 4. Optional: Matter only for non-terrain debris — **not** for digging
+
+### Weapons
+
+| Key | Id | Behaviour |
+|-----|-----|-----------|
+| 1 | `torpedo` | Classic arc, explode on hit |
+| 2 | `depth` | Heavier sink, bigger blast |
+| 3 | `sticky` | Sticks to terrain/cukes, fuse then boom |
+
+Cycle: header Weapon pill, pad ⚔, or `Q` / `Tab`.
 
 ## Owner prefs
 

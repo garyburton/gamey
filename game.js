@@ -10,6 +10,15 @@
   const ZOOM_MIN = 1;
   const ZOOM_MAX = 3.2;
 
+  const WEAPONS = [
+    { id: 'torpedo', name: 'Torpedo', sheet: 'torpedo', anim: 'torpedo-spin', scale: 1.6,
+      gravity: 1, fuse: 0, sticky: false, radius: 28, damage: 45, trail: 0xa8e4ff },
+    { id: 'depth', name: 'Depth Charge', sheet: 'depth-charge', anim: 'depth-spin', scale: 1.8,
+      gravity: 1.55, fuse: 0, sticky: false, radius: 40, damage: 58, trail: 0xffb070 },
+    { id: 'sticky', name: 'Sticky Tubules', sheet: 'sticky', anim: 'sticky-pulse', scale: 1.7,
+      gravity: 0.85, fuse: 55, sticky: true, radius: 22, damage: 38, trail: 0x7dffb0 },
+  ];
+
   const ui = {
     turnPill: document.getElementById('turnPill'),
     windLabel: document.getElementById('windLabel'),
@@ -18,6 +27,8 @@
     powerBar: document.getElementById('powerBar'),
     powerFill: document.getElementById('powerFill'),
     zoomLabel: document.getElementById('zoomLabel'),
+    weaponLabel: document.getElementById('weaponLabel'),
+    weaponBtn: document.getElementById('weaponBtn'),
   };
 
   let sceneRef = null;
@@ -46,6 +57,8 @@
       this.load.spritesheet('cuke-red', 'assets/cuke-red.png', { frameWidth: 48, frameHeight: 56 });
       this.load.spritesheet('cuke-blue', 'assets/cuke-blue.png', { frameWidth: 48, frameHeight: 56 });
       this.load.spritesheet('torpedo', 'assets/torpedo.png', { frameWidth: 16, frameHeight: 10 });
+      this.load.spritesheet('depth-charge', 'assets/depth-charge.png', { frameWidth: 14, frameHeight: 14 });
+      this.load.spritesheet('sticky', 'assets/sticky.png', { frameWidth: 12, frameHeight: 12 });
     }
 
     createAnims() {
@@ -64,6 +77,8 @@
       mk('red-charge', 'cuke-red', [3, 3, 1, 3], 6);
       mk('blue-charge', 'cuke-blue', [3, 3, 1, 3], 6);
       mk('torpedo-spin', 'torpedo', [0, 1, 2], 12);
+      mk('depth-spin', 'depth-charge', [0, 1, 2], 10);
+      mk('sticky-pulse', 'sticky', [0, 1, 2], 8);
     }
 
     create() {
@@ -82,7 +97,9 @@
       this.turnLeft = TURN_TIME;
       this.terrainDirty = true;
       this.terrainKey = 'terrain';
+      this.weaponIndex = 0;
       this.createAnims();
+      this.refreshWeaponUI();
 
       // Skip Lights pipeline — it crushed the scene on mobile. Glow via pixels only.
       this.cameras.main.setBackgroundColor(0x1a4a66);
@@ -122,6 +139,37 @@
       window.__cukes = () => this.cukes.map(c => ({ x: c.x, y: c.y, hp: c.hp, alive: c.alive }));
       window.__explode = (x, y) => this.explode(x, y);
       window.__phase = () => this.phase;
+      window.__weapon = () => WEAPONS[this.weaponIndex].id;
+    }
+
+    weapon() { return WEAPONS[this.weaponIndex]; }
+
+    refreshWeaponUI() {
+      const w = this.weapon();
+      if (ui.weaponLabel) ui.weaponLabel.textContent = w.name;
+      if (ui.firePad) {
+        const sub = ui.firePad.querySelector('.sub');
+        if (sub) sub.textContent = w.id === 'sticky' ? 'sticks → boom' : 'hold → release';
+      }
+    }
+
+    cycleWeapon(dir = 1) {
+      if (this.phase !== 'aim') return;
+      this.weaponIndex = (this.weaponIndex + dir + WEAPONS.length) % WEAPONS.length;
+      this.refreshWeaponUI();
+    }
+
+    setWeapon(idOrIndex) {
+      if (this.phase !== 'aim' && this.phase !== undefined) {
+        /* allow before first aim too */
+      }
+      if (typeof idOrIndex === 'number') {
+        this.weaponIndex = ((idOrIndex % WEAPONS.length) + WEAPONS.length) % WEAPONS.length;
+      } else {
+        const i = WEAPONS.findIndex(w => w.id === idOrIndex);
+        if (i >= 0) this.weaponIndex = i;
+      }
+      this.refreshWeaponUI();
     }
 
     idx(x, y) { return (y | 0) * W + (x | 0); }
@@ -410,14 +458,15 @@
         this.charging = false; this.power = 0; ui.powerBar.style.display = 'none'; return;
       }
       const c = this.cukes[this.active];
+      const w = this.weapon();
       const pwr = Math.max(2.5, this.power);
       this.clearProjectile();
       this.setCukeAnim(c, 'idle');
       const px = c.x + Math.cos(this.aim) * (BODY_R + 8);
       const py = c.y + Math.sin(this.aim) * (BODY_R + 8);
-      const torp = this.add.sprite(px, py, 'torpedo', 0).setDepth(16).setScale(1.6);
-      torp.play('torpedo-spin');
-      torp.setRotation(this.aim);
+      const spr = this.add.sprite(px, py, w.sheet, 0).setDepth(16).setScale(w.scale);
+      spr.play(w.anim);
+      spr.setRotation(this.aim);
       this.projectile = {
         x: px,
         y: py,
@@ -425,9 +474,17 @@
         vy: Math.sin(this.aim) * pwr,
         trail: [],
         life: 0,
+        stuck: false,
+        fuse: w.fuse,
+        weaponId: w.id,
+        radius: w.radius,
+        damage: w.damage,
+        gravityMul: w.gravity,
+        sticky: w.sticky,
+        trailColor: w.trail,
         light: null,
         point: null,
-        sprite: torp,
+        sprite: spr,
       };
       this.power = 0; this.charging = false; ui.powerBar.style.display = 'none';
       this.phase = 'flight';
@@ -458,12 +515,39 @@
       this.clampCam();
     }
 
+    stickProjectile(p) {
+      p.stuck = true;
+      p.vx = 0;
+      p.vy = 0;
+      if (p.sprite) p.sprite.setTint(0xffffff);
+      if (p.fuse <= 0) p.fuse = 40;
+    }
+
     updateProjectile(dtScale) {
       const p = this.projectile;
       if (!p) return;
       p.life += dtScale;
-      p.vy += GRAVITY * dtScale;
+
+      if (p.stuck) {
+        p.fuse -= dtScale;
+        if (p.sprite) {
+          p.sprite.setPosition(p.x, p.y);
+          p.sprite.setAlpha(0.55 + 0.45 * Math.abs(Math.sin(p.life * 0.35)));
+        }
+        this.cameras.main.centerOn(
+          Phaser.Math.Linear(this.cameras.main.midPoint.x, p.x, 0.12),
+          Phaser.Math.Linear(this.cameras.main.midPoint.y, p.y, 0.12)
+        );
+        this.clampCam();
+        if (p.fuse <= 0) this.explode(p.x, p.y, p.radius, p.damage);
+        return;
+      }
+
+      p.vy += GRAVITY * p.gravityMul * dtScale;
       p.vx += this.current * dtScale;
+      // Depth charge sinks harder once past apex / mid-air
+      if (p.weaponId === 'depth' && p.vy > 0) p.vy += GRAVITY * 0.35 * dtScale;
+
       for (let s = 0; s < 4; s++) {
         p.x += p.vx * dtScale / 4;
         p.y += p.vy * dtScale / 4;
@@ -471,23 +555,38 @@
         if (p.trail.length > 40) p.trail.shift();
         if (p.sprite) {
           p.sprite.setPosition(p.x, p.y);
-          p.sprite.setRotation(Math.atan2(p.vy, p.vx));
+          if (p.weaponId === 'torpedo') p.sprite.setRotation(Math.atan2(p.vy, p.vx));
+          else p.sprite.rotation += 0.15 * dtScale;
         }
         this.cameras.main.centerOn(
           Phaser.Math.Linear(this.cameras.main.midPoint.x, p.x, 0.18),
           Phaser.Math.Linear(this.cameras.main.midPoint.y, p.y, 0.18)
         );
         this.clampCam();
-        if (p.life > 240) { this.explode(p.x, p.y, 22, 25); return; }
+
+        if (p.life > 260) { this.explode(p.x, p.y, Math.max(18, p.radius - 8), Math.max(20, p.damage - 15)); return; }
         if (p.x < -20 || p.x >= W + 20 || p.y >= H || p.y < -80) {
-          this.explode(Phaser.Math.Clamp(p.x, 0, W - 1), Phaser.Math.Clamp(p.y, 0, H - 1), 22, 30);
+          this.explode(Phaser.Math.Clamp(p.x, 0, W - 1), Phaser.Math.Clamp(p.y, 0, H - 1), p.radius - 6, p.damage - 10);
           return;
         }
-        if (p.y > 0 && this.solid(p.x, p.y)) { this.explode(p.x, p.y, 28, 45); return; }
+
+        const hitTerrain = p.y > 0 && this.solid(p.x, p.y);
+        let hitCuke = null;
         for (const c of this.cukes) {
           if (!c.alive || c === this.cukes[this.active]) continue;
           const dx = c.x - p.x, dy = c.y - p.y;
-          if (dx * dx + dy * dy < (BODY_R + 2) ** 2) { this.explode(p.x, p.y, 28, 50); return; }
+          if (dx * dx + dy * dy < (BODY_R + 2) ** 2) { hitCuke = c; break; }
+        }
+
+        if (hitTerrain || hitCuke) {
+          if (p.sticky) {
+            if (hitCuke) { p.x = hitCuke.x; p.y = hitCuke.y; }
+            this.stickProjectile(p);
+            return;
+          }
+          const dmg = hitCuke ? p.damage + 5 : p.damage;
+          this.explode(p.x, p.y, p.radius, dmg);
+          return;
         }
       }
     }
@@ -596,7 +695,7 @@
       const fx = this.fxGfx;
       fx.clear();
       if (this.projectile) {
-        fx.lineStyle(2, 0xa8e4ff, 0.55);
+        fx.lineStyle(2, this.projectile.trailColor || 0xa8e4ff, 0.55);
         fx.beginPath();
         this.projectile.trail.forEach((t, i) => i ? fx.lineTo(t.x, t.y) : fx.moveTo(t.x, t.y));
         fx.strokePath();
@@ -660,6 +759,10 @@
     const k = e.key.toLowerCase();
     keys[k] = true;
     if (e.code === 'Space') { e.preventDefault(); keys[' '] = true; withScene(s => s.startCharge()); }
+    if (e.code === 'KeyQ' || e.code === 'Tab') { e.preventDefault(); withScene(s => s.cycleWeapon(1)); }
+    if (e.code === 'Digit1') withScene(s => s.setWeapon(0));
+    if (e.code === 'Digit2') withScene(s => s.setWeapon(1));
+    if (e.code === 'Digit3') withScene(s => s.setWeapon(2));
     if (k === 'r') withScene(s => s.resetMatch());
     if (k === '=' || k === '+') withScene(s => { s.cameras.main.setZoom(s.cameras.main.zoom * 1.15); s.clampCam(); });
     if (k === '-' || k === '_') withScene(s => { s.cameras.main.setZoom(s.cameras.main.zoom / 1.15); s.clampCam(); });
@@ -780,6 +883,9 @@
   }
 
   bindHold(ui.firePad, () => withScene(s => s.startCharge()), () => withScene(s => s.endCharge()));
+  if (ui.weaponBtn) ui.weaponBtn.addEventListener('click', () => withScene(s => s.cycleWeapon(1)));
+  const weaponCycle = document.getElementById('weaponCycle');
+  if (weaponCycle) weaponCycle.addEventListener('click', () => withScene(s => s.cycleWeapon(1)));
   document.querySelectorAll('[data-aim]').forEach((btn) => {
     const dir = btn.getAttribute('data-aim');
     bindHold(btn, () => { aimHold[dir] = true; }, () => { aimHold[dir] = false; });
