@@ -132,15 +132,10 @@
       makeCucumberTexture(this, 'cuke-red', 0xff5a5f, 0x7dffd2);
       makeCucumberTexture(this, 'cuke-blue', 0x4da3ff, 0xfff27a);
 
-      this.lights.enable().setAmbientColor(0x6a8aaa);
-      this.cameras.main.setBackgroundColor(0x14344c);
+      // Skip Lights pipeline — it crushed the scene on mobile. Glow via pixels only.
+      this.cameras.main.setBackgroundColor(0x1a4a66);
       this.cameras.main.setBounds(0, 0, W, H);
       this.cameras.main.setZoom(1);
-
-      // light underwater haze — keep readable, not crushed black
-      if (this.renderer.type === Phaser.WEBGL) {
-        this.cameras.main.filters.external.addVignette(0.5, 0.55, 0.9, 0.18);
-      }
 
       const pg = this.make.graphics({ add: false });
       pg.fillStyle(0xffffff, 1);
@@ -233,9 +228,9 @@
         if (!this.solid(x, y)) {
           // brighter water column (readable underwater, not black void)
           const t = y / H;
-          d[i] = (30 + t * 35) | 0;
-          d[i + 1] = (90 + t * 55) | 0;
-          d[i + 2] = (130 + t * 50) | 0;
+          d[i] = (45 + t * 40) | 0;
+          d[i + 1] = (120 + t * 50) | 0;
+          d[i + 2] = (160 + t * 40) | 0;
           d[i + 3] = 255;
           continue;
         }
@@ -266,11 +261,24 @@
       this.terrainImage.setLighting(false);
     }
 
+    clearLight(light) {
+      if (!light) return;
+      try { this.lights.removeLight(light); } catch (_) {}
+    }
+
+    clearProjectile() {
+      const p = this.projectile;
+      if (!p) return;
+      this.clearLight(p.light);
+      try { p.point?.destroy(); } catch (_) {}
+      this.projectile = null;
+    }
+
     placeCukes() {
       for (const c of this.cukes) {
-        c.sprite?.destroy();
-        c.light?.destroy();
-        c.point?.destroy();
+        try { c.sprite?.destroy(); } catch (_) {}
+        this.clearLight(c.light);
+        try { c.point?.destroy(); } catch (_) {}
       }
       this.cukes = [];
       const waterY = H - 40;
@@ -280,18 +288,10 @@
         { x: W - 140, team: 1, name: 'Blue', tex: 'cuke-blue', glow: 0xfff27a },
       ];
       for (const s of specs) {
-        const sprite = this.add.image(s.x, padY, s.tex).setDepth(10).setScale(1.35);
-        // Fullbright sprite + soft glow (avoid Lights pipeline crushing them to blobs)
-        sprite.setLighting(false);
-        if (this.renderer.type === Phaser.WEBGL) {
-          sprite.enableFilters();
-          sprite.filters.internal.addGlow(s.glow, 1.6, 0, 0.55, true).setPaddingOverride(null);
-        }
-        const light = this.lights.addLight(s.x, padY, 90, s.glow, 0.7);
-        const point = this.add.pointlight(s.x, padY, s.glow, 48, 0.35, 0.12).setDepth(9);
+        const sprite = this.add.image(s.x, padY, s.tex).setDepth(10).setScale(1.6);
         const cuke = {
           x: s.x, y: padY, vx: 0, vy: 0, hp: 100, team: s.team, alive: true,
-          name: s.name, glow: s.glow, sprite, light, point,
+          name: s.name, glow: s.glow, sprite, light: null, point: null,
         };
         this.dropCuke(cuke);
         this.syncCuke(cuke);
@@ -306,11 +306,6 @@
       c.sprite.setPosition(c.x, c.y);
       c.sprite.setVisible(c.alive);
       c.sprite.setAlpha(c.alive ? 1 : 0);
-      c.light.setPosition(c.x, c.y);
-      c.point.setPosition(c.x, c.y);
-      const intensity = c.alive ? 0.28 + 0.18 * Math.sin(this.time.now * 0.004 + c.team) : 0;
-      c.point.intensity = intensity;
-      c.light.intensity = c.alive ? 0.55 + intensity : 0;
     }
 
     dropCuke(c) {
@@ -449,27 +444,27 @@
       }
       const c = this.cukes[this.active];
       const pwr = Math.max(2.5, this.power);
+      this.clearProjectile();
       this.projectile = {
         x: c.x + Math.cos(this.aim) * (BODY_R + 6),
         y: c.y + Math.sin(this.aim) * (BODY_R + 6),
         vx: Math.cos(this.aim) * pwr,
         vy: Math.sin(this.aim) * pwr,
         trail: [],
-        light: this.lights.addLight(c.x, c.y, 80, 0xffe08a, 2),
-        point: this.add.pointlight(c.x, c.y, 0xffe08a, 40, 0.9, 0.05).setDepth(16),
+        life: 0,
+        light: null,
+        point: null,
       };
       this.power = 0; this.charging = false; ui.powerBar.style.display = 'none';
       this.phase = 'flight';
     }
 
     explode(x, y, radius = 28, damage = 45) {
+      this.clearProjectile();
       this.carveCircle(x, y, radius);
       this.paintTerrain();
-      this.burst(x, y, 0x7dffd2, 16);
-      this.burst(x, y, 0xfff27a, 12);
-      // flash light
-      const flash = this.lights.addLight(x, y, radius * 3, 0xa8fff0, 3);
-      this.time.delayedCall(180, () => flash.destroy());
+      this.burst(x, y, 0xfff0a8, 22);
+      this.burst(x, y, 0x7dffd2, 14);
       for (const c of this.cukes) {
         if (!c.alive) continue;
         const dx = c.x - x, dy = c.y - y;
@@ -483,11 +478,6 @@
           this.syncCuke(c);
         }
       }
-      if (this.projectile) {
-        this.projectile.light?.destroy();
-        this.projectile.point?.destroy();
-      }
-      this.projectile = null;
       this.phase = 'settle';
       this.settleTimer = 0.65;
       this.cameras.main.centerOn(x, y);
@@ -497,6 +487,7 @@
     updateProjectile(dtScale) {
       const p = this.projectile;
       if (!p) return;
+      p.life += dtScale;
       p.vy += GRAVITY * dtScale;
       p.vx += this.current * dtScale;
       for (let s = 0; s < 4; s++) {
@@ -504,14 +495,16 @@
         p.y += p.vy * dtScale / 4;
         p.trail.push({ x: p.x, y: p.y });
         if (p.trail.length > 40) p.trail.shift();
-        p.light.setPosition(p.x, p.y);
-        p.point.setPosition(p.x, p.y);
         this.cameras.main.centerOn(
-          Phaser.Math.Linear(this.cameras.main.midPoint.x, p.x, 0.12),
-          Phaser.Math.Linear(this.cameras.main.midPoint.y, p.y, 0.12)
+          Phaser.Math.Linear(this.cameras.main.midPoint.x, p.x, 0.18),
+          Phaser.Math.Linear(this.cameras.main.midPoint.y, p.y, 0.18)
         );
         this.clampCam();
-        if (p.x < 0 || p.x >= W || p.y >= H) { this.explode(p.x, Math.min(p.y, H - 1), 22, 30); return; }
+        if (p.life > 240) { this.explode(p.x, p.y, 22, 25); return; }
+        if (p.x < -20 || p.x >= W + 20 || p.y >= H || p.y < -80) {
+          this.explode(Phaser.Math.Clamp(p.x, 0, W - 1), Phaser.Math.Clamp(p.y, 0, H - 1), 22, 30);
+          return;
+        }
         if (p.y > 0 && this.solid(p.x, p.y)) { this.explode(p.x, p.y, 28, 45); return; }
         for (const c of this.cukes) {
           if (!c.alive || c === this.cukes[this.active]) continue;
@@ -543,11 +536,7 @@
       this.placeCukes();
       this.newCurrent();
       this.phase = 'aim';
-      if (this.projectile) {
-        this.projectile.light?.destroy();
-        this.projectile.point?.destroy();
-      }
-      this.projectile = null;
+      this.clearProjectile();
       this.particles = [];
       this.power = 0;
       this.charging = false;
@@ -626,12 +615,14 @@
       const fx = this.fxGfx;
       fx.clear();
       if (this.projectile) {
-        fx.lineStyle(2, 0xffe08a, 0.55);
+        fx.lineStyle(3, 0xffe08a, 0.7);
         fx.beginPath();
         this.projectile.trail.forEach((t, i) => i ? fx.lineTo(t.x, t.y) : fx.moveTo(t.x, t.y));
         fx.strokePath();
-        fx.fillStyle(0xfff6c2, 1);
-        fx.fillCircle(this.projectile.x, this.projectile.y, 3.5);
+        fx.fillStyle(0xffffff, 1);
+        fx.fillCircle(this.projectile.x, this.projectile.y, 5);
+        fx.fillStyle(0xffc14a, 1);
+        fx.fillCircle(this.projectile.x, this.projectile.y, 3);
       }
       for (const p of this.particles) {
         fx.fillStyle(p.color, Math.max(0, p.life / 40));
