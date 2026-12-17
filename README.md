@@ -20,7 +20,8 @@ python3 -m http.server 8080
 
 ## Stack
 
-- Phaser 4.3 (WebGL lighting, glow filters, camera, particles)
+- Phaser 4.3 (Canvas renderer, camera, particles, sprite-sheet anims)
+- Pixel cucumber + torpedo sheets in `assets/`
 - Custom bitmask terrain + ballistics (Matter/Arcade don’t give Worms-style diggable dirt)
 
 ## Status

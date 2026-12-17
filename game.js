@@ -37,80 +37,33 @@
     return v;
   }
 
-  function makeCucumberTexture(scene, key, bodyHex, glowHex) {
-    // Larger readable pixel cucumber (standing Worms silhouette)
-    const w = 48, h = 56;
-    const canvas = document.createElement('canvas');
-    canvas.width = w; canvas.height = h;
-    const ctx = canvas.getContext('2d');
-    const img = ctx.createImageData(w, h);
-    const d = img.data;
-    const br = (bodyHex >> 16) & 255, bg = (bodyHex >> 8) & 255, bb = bodyHex & 255;
-    const gr = (glowHex >> 16) & 255, gg = (glowHex >> 8) & 255, gb = glowHex & 255;
-
-    function set(x, y, r, g, b, a = 255) {
-      if (x < 0 || y < 0 || x >= w || y >= h) return;
-      const i = (y * w + x) * 4;
-      d[i] = r; d[i + 1] = g; d[i + 2] = b; d[i + 3] = a;
-    }
-    function bodyShade(nx) {
-      const k = nx < -0.25 ? 0.62 : nx > 0.35 ? 1.22 : 1;
-      return [Math.min(255, br * k | 0), Math.min(255, bg * k | 0), Math.min(255, bb * k | 0)];
-    }
-
-    // Fat upright oval body
-    for (let y = 10; y < 50; y++) {
-      const t = (y - 10) / 40;
-      const half = (9 + Math.sin(t * Math.PI) * 8) | 0;
-      for (let x = 24 - half; x <= 24 + half; x++) {
-        const nx = (x - 24) / Math.max(1, half);
-        const [r, g, b] = bodyShade(nx);
-        set(x, y, r, g, b);
-      }
-      set(24 - half - 1, y, 12, 18, 28);
-      set(24 + half + 1, y, 12, 18, 28);
-    }
-    // segment ridges
-    for (let seg = 0; seg < 5; seg++) {
-      const y = 16 + seg * 7;
-      for (let x = 16; x <= 32; x++) {
-        const i = (y * w + x) * 4;
-        if (d[i + 3]) {
-          d[i] = Math.max(0, d[i] - 28);
-          d[i + 1] = Math.max(0, d[i + 1] - 28);
-          d[i + 2] = Math.max(0, d[i + 2] - 28);
-        }
-      }
-    }
-    // glowing papillae rows
-    for (let i = 0; i < 6; i++) {
-      const y = 14 + i * 6;
-      set(15, y, gr, gg, gb); set(14, y, gr, gg, gb);
-      set(33, y, gr, gg, gb); set(34, y, gr, gg, gb);
-    }
-    // tentacle crown
-    for (const [x, y] of [[24, 4], [20, 5], [28, 5], [17, 7], [31, 7], [22, 6], [26, 6]]) {
-      set(x, y, gr, gg, gb);
-      set(x, y + 1, 250, 250, 255);
-    }
-    // big cartoon eyes + pupils
-    for (let dy = 0; dy < 4; dy++) for (let dx = 0; dx < 4; dx++) {
-      set(19 + dx, 16 + dy, 255, 255, 255);
-      set(26 + dx, 16 + dy, 255, 255, 255);
-    }
-    set(21, 18, 15, 18, 28); set(22, 18, 15, 18, 28);
-    set(28, 18, 15, 18, 28); set(29, 18, 15, 18, 28);
-    // tiny smile
-    set(23, 23, 20, 24, 36); set(24, 24, 20, 24, 36); set(25, 23, 20, 24, 36);
-
-    ctx.putImageData(img, 0, 0);
-    if (scene.textures.exists(key)) scene.textures.remove(key);
-    scene.textures.addCanvas(key, canvas);
-  }
-
   class MainScene extends Phaser.Scene {
     constructor() {
       super('main');
+    }
+
+    preload() {
+      this.load.spritesheet('cuke-red', 'assets/cuke-red.png', { frameWidth: 48, frameHeight: 56 });
+      this.load.spritesheet('cuke-blue', 'assets/cuke-blue.png', { frameWidth: 48, frameHeight: 56 });
+      this.load.spritesheet('torpedo', 'assets/torpedo.png', { frameWidth: 16, frameHeight: 10 });
+    }
+
+    createAnims() {
+      const mk = (key, sheet, frames, rate, repeat = -1) => {
+        if (this.anims.exists(key)) this.anims.remove(key);
+        this.anims.create({
+          key,
+          frames: this.anims.generateFrameNumbers(sheet, { frames }),
+          frameRate: rate,
+          repeat,
+        });
+      };
+      // idle: bob + occasional blink
+      mk('red-idle', 'cuke-red', [0, 1, 0, 1, 0, 2, 0, 1], 5);
+      mk('blue-idle', 'cuke-blue', [0, 1, 0, 1, 0, 2, 0, 1], 5);
+      mk('red-charge', 'cuke-red', [3, 3, 1, 3], 6);
+      mk('blue-charge', 'cuke-blue', [3, 3, 1, 3], 6);
+      mk('torpedo-spin', 'torpedo', [0, 1, 2], 12);
     }
 
     create() {
@@ -129,9 +82,7 @@
       this.turnLeft = TURN_TIME;
       this.terrainDirty = true;
       this.terrainKey = 'terrain';
-
-      makeCucumberTexture(this, 'cuke-red', 0xff5a5f, 0x7dffd2);
-      makeCucumberTexture(this, 'cuke-blue', 0x4da3ff, 0xfff27a);
+      this.createAnims();
 
       // Skip Lights pipeline — it crushed the scene on mobile. Glow via pixels only.
       this.cameras.main.setBackgroundColor(0x1a4a66);
@@ -272,6 +223,7 @@
       if (!p) return;
       this.clearLight(p.light);
       try { p.point?.destroy(); } catch (_) {}
+      try { p.sprite?.destroy(); } catch (_) {}
       this.projectile = null;
     }
 
@@ -285,14 +237,16 @@
       const waterY = H - 40;
       const padY = waterY - 120 - BODY_R;
       const specs = [
-        { x: 140, team: 0, name: 'Red', tex: 'cuke-red', glow: 0x7dffd2 },
-        { x: W - 140, team: 1, name: 'Blue', tex: 'cuke-blue', glow: 0xfff27a },
+        { x: 140, team: 0, name: 'Red', sheet: 'cuke-red', idle: 'red-idle', charge: 'red-charge', glow: 0x7dffd2 },
+        { x: W - 140, team: 1, name: 'Blue', sheet: 'cuke-blue', idle: 'blue-idle', charge: 'blue-charge', glow: 0xfff27a },
       ];
       for (const s of specs) {
-        const sprite = this.add.image(s.x, padY, s.tex).setDepth(10).setScale(1.25);
+        const sprite = this.add.sprite(s.x, padY, s.sheet, 0).setDepth(10).setScale(1.35);
+        sprite.play(s.idle);
         const cuke = {
           x: s.x, y: padY, vx: 0, vy: 0, hp: 100, team: s.team, alive: true,
-          name: s.name, glow: s.glow, sprite, light: null, point: null,
+          name: s.name, glow: s.glow, sprite, idle: s.idle, charge: s.charge,
+          light: null, point: null,
         };
         this.dropCuke(cuke);
         this.syncCuke(cuke);
@@ -307,6 +261,17 @@
       c.sprite.setPosition(c.x, c.y);
       c.sprite.setVisible(c.alive);
       c.sprite.setAlpha(c.alive ? 1 : 0);
+      // Face aim when active, else face toward arena center
+      if (c === this.cukes[this.active] && this.phase === 'aim') {
+        c.sprite.setFlipX(Math.cos(this.aim) < 0);
+      } else {
+        c.sprite.setFlipX(c.x > W / 2);
+      }
+    }
+
+    setCukeAnim(c, which) {
+      const key = which === 'charge' ? c.charge : c.idle;
+      if (c.sprite.anims.currentAnim?.key !== key) c.sprite.play(key);
     }
 
     dropCuke(c) {
@@ -432,6 +397,7 @@
     startCharge() {
       if (this.phase !== 'aim' || !this.cukes[this.active]?.alive) return;
       if (!this.charging) { this.charging = true; this.power = 0; }
+      this.setCukeAnim(this.cukes[this.active], 'charge');
       ui.firePad.classList.add('held');
     }
     endCharge() {
@@ -446,15 +412,22 @@
       const c = this.cukes[this.active];
       const pwr = Math.max(2.5, this.power);
       this.clearProjectile();
+      this.setCukeAnim(c, 'idle');
+      const px = c.x + Math.cos(this.aim) * (BODY_R + 8);
+      const py = c.y + Math.sin(this.aim) * (BODY_R + 8);
+      const torp = this.add.sprite(px, py, 'torpedo', 0).setDepth(16).setScale(1.6);
+      torp.play('torpedo-spin');
+      torp.setRotation(this.aim);
       this.projectile = {
-        x: c.x + Math.cos(this.aim) * (BODY_R + 6),
-        y: c.y + Math.sin(this.aim) * (BODY_R + 6),
+        x: px,
+        y: py,
         vx: Math.cos(this.aim) * pwr,
         vy: Math.sin(this.aim) * pwr,
         trail: [],
         life: 0,
         light: null,
         point: null,
+        sprite: torp,
       };
       this.power = 0; this.charging = false; ui.powerBar.style.display = 'none';
       this.phase = 'flight';
@@ -496,6 +469,10 @@
         p.y += p.vy * dtScale / 4;
         p.trail.push({ x: p.x, y: p.y });
         if (p.trail.length > 40) p.trail.shift();
+        if (p.sprite) {
+          p.sprite.setPosition(p.x, p.y);
+          p.sprite.setRotation(Math.atan2(p.vy, p.vx));
+        }
         this.cameras.main.centerOn(
           Phaser.Math.Linear(this.cameras.main.midPoint.x, p.x, 0.18),
           Phaser.Math.Linear(this.cameras.main.midPoint.y, p.y, 0.18)
@@ -559,6 +536,9 @@
           this.power = Math.min(MAX_POWER, this.power + 0.18 * dtScale);
           ui.powerBar.style.display = 'block';
           ui.powerFill.style.width = `${(this.power / MAX_POWER) * 100}%`;
+          this.setCukeAnim(this.cukes[this.active], 'charge');
+        } else if (this.cukes[this.active]?.alive) {
+          this.setCukeAnim(this.cukes[this.active], 'idle');
         }
         this.turnLeft -= dt;
         this.setTurnUI();
@@ -616,14 +596,16 @@
       const fx = this.fxGfx;
       fx.clear();
       if (this.projectile) {
-        fx.lineStyle(3, 0xffe08a, 0.7);
+        fx.lineStyle(2, 0xa8e4ff, 0.55);
         fx.beginPath();
         this.projectile.trail.forEach((t, i) => i ? fx.lineTo(t.x, t.y) : fx.moveTo(t.x, t.y));
         fx.strokePath();
-        fx.fillStyle(0xffffff, 1);
-        fx.fillCircle(this.projectile.x, this.projectile.y, 5);
-        fx.fillStyle(0xffc14a, 1);
-        fx.fillCircle(this.projectile.x, this.projectile.y, 3);
+        if (!this.projectile.sprite) {
+          fx.fillStyle(0xffffff, 1);
+          fx.fillCircle(this.projectile.x, this.projectile.y, 5);
+          fx.fillStyle(0xffc14a, 1);
+          fx.fillCircle(this.projectile.x, this.projectile.y, 3);
+        }
       }
       for (const p of this.particles) {
         fx.fillStyle(p.color, Math.max(0, p.life / 40));
