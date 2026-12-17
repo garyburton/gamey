@@ -38,8 +38,8 @@
   }
 
   function makeCucumberTexture(scene, key, bodyHex, glowHex) {
-    // Crisp pixel sea cucumber (not a soft ellipse blob)
-    const w = 32, h = 48;
+    // Larger readable pixel cucumber (standing Worms silhouette)
+    const w = 48, h = 56;
     const canvas = document.createElement('canvas');
     canvas.width = w; canvas.height = h;
     const ctx = canvas.getContext('2d');
@@ -53,54 +53,55 @@
       const i = (y * w + x) * 4;
       d[i] = r; d[i + 1] = g; d[i + 2] = b; d[i + 3] = a;
     }
-    function shade(t) {
-      // t 0=shadow 1=mid 2=highlight
-      const k = t === 0 ? 0.55 : t === 2 ? 1.25 : 1;
-      return [
-        Math.min(255, (br * k) | 0),
-        Math.min(255, (bg * k) | 0),
-        Math.min(255, (bb * k) | 0),
-      ];
+    function bodyShade(nx) {
+      const k = nx < -0.25 ? 0.62 : nx > 0.35 ? 1.22 : 1;
+      return [Math.min(255, br * k | 0), Math.min(255, bg * k | 0), Math.min(255, bb * k | 0)];
     }
 
-    // Vertical cucumber body with scalloped silhouette + ridges
-    for (let y = 6; y < 44; y++) {
-      const along = (y - 6) / 38;
-      const flare = Math.sin(along * Math.PI) * 0.35 + 0.65;
-      const half = (5.5 + flare * 5) | 0;
-      const ridge = ((y / 3) | 0) % 2;
-      for (let x = 16 - half; x <= 16 + half; x++) {
-        const nx = (x - 16) / half;
-        let t = 1;
-        if (nx < -0.35) t = 0;
-        else if (nx > 0.25) t = 2;
-        if (ridge && Math.abs(nx) < 0.85) t = nx < 0 ? 0 : 1;
-        const [r, g, b] = shade(t);
+    // Fat upright oval body
+    for (let y = 10; y < 50; y++) {
+      const t = (y - 10) / 40;
+      const half = (9 + Math.sin(t * Math.PI) * 8) | 0;
+      for (let x = 24 - half; x <= 24 + half; x++) {
+        const nx = (x - 24) / Math.max(1, half);
+        const [r, g, b] = bodyShade(nx);
         set(x, y, r, g, b);
       }
-      // outline
-      set(16 - half - 1, y, 20, 20, 30);
-      set(16 + half + 1, y, 20, 20, 30);
+      set(24 - half - 1, y, 12, 18, 28);
+      set(24 + half + 1, y, 12, 18, 28);
     }
-    // bioluminescent papillae / tube feet
+    // segment ridges
+    for (let seg = 0; seg < 5; seg++) {
+      const y = 16 + seg * 7;
+      for (let x = 16; x <= 32; x++) {
+        const i = (y * w + x) * 4;
+        if (d[i + 3]) {
+          d[i] = Math.max(0, d[i] - 28);
+          d[i + 1] = Math.max(0, d[i + 1] - 28);
+          d[i + 2] = Math.max(0, d[i + 2] - 28);
+        }
+      }
+    }
+    // glowing papillae rows
     for (let i = 0; i < 6; i++) {
-      const yy = 10 + i * 5;
-      set(16 - 7, yy, gr, gg, gb);
-      set(16 - 8, yy, gr, gg, gb);
-      set(16 + 7, yy, gr, gg, gb);
-      set(16 + 8, yy, gr, gg, gb);
-      set(16 - 7, yy - 1, Math.min(255, gr + 40), Math.min(255, gg + 40), Math.min(255, gb + 40));
-      set(16 + 7, yy - 1, Math.min(255, gr + 40), Math.min(255, gg + 40), Math.min(255, gb + 40));
+      const y = 14 + i * 6;
+      set(15, y, gr, gg, gb); set(14, y, gr, gg, gb);
+      set(33, y, gr, gg, gb); set(34, y, gr, gg, gb);
     }
-    // oral tentacle crown
-    const tips = [[16, 3], [13, 4], [19, 4], [11, 6], [21, 6], [15, 5], [17, 5]];
-    for (const [tx, ty] of tips) {
-      set(tx, ty, gr, gg, gb);
-      set(tx, ty + 1, 245, 245, 255);
+    // tentacle crown
+    for (const [x, y] of [[24, 4], [20, 5], [28, 5], [17, 7], [31, 7], [22, 6], [26, 6]]) {
+      set(x, y, gr, gg, gb);
+      set(x, y + 1, 250, 250, 255);
     }
-    // eye spots (readable face)
-    set(13, 12, 255, 255, 255); set(14, 12, 20, 20, 30);
-    set(18, 12, 255, 255, 255); set(19, 12, 20, 20, 30);
+    // big cartoon eyes + pupils
+    for (let dy = 0; dy < 4; dy++) for (let dx = 0; dx < 4; dx++) {
+      set(19 + dx, 16 + dy, 255, 255, 255);
+      set(26 + dx, 16 + dy, 255, 255, 255);
+    }
+    set(21, 18, 15, 18, 28); set(22, 18, 15, 18, 28);
+    set(28, 18, 15, 18, 28); set(29, 18, 15, 18, 28);
+    // tiny smile
+    set(23, 23, 20, 24, 36); set(24, 24, 20, 24, 36); set(25, 23, 20, 24, 36);
 
     ctx.putImageData(img, 0, 0);
     if (scene.textures.exists(key)) scene.textures.remove(key);
@@ -228,22 +229,22 @@
         if (!this.solid(x, y)) {
           // brighter water column (readable underwater, not black void)
           const t = y / H;
-          d[i] = (45 + t * 40) | 0;
-          d[i + 1] = (120 + t * 50) | 0;
-          d[i + 2] = (160 + t * 40) | 0;
+          d[i] = (70 + t * 30) | 0;
+          d[i + 1] = (150 + t * 35) | 0;
+          d[i + 2] = (190 + t * 25) | 0;
           d[i + 3] = 255;
           continue;
         }
         const depth = Math.min(1, (y - 80) / 400);
         // rocky seabed / sand — keep midtones so lighting isn't required
         if (y > sandY - 8) {
-          d[i] = (210 - depth * 40) | 0;
-          d[i + 1] = (180 - depth * 30) | 0;
-          d[i + 2] = (95 - depth * 20) | 0;
+          d[i] = (230 - depth * 30) | 0;
+          d[i + 1] = (200 - depth * 25) | 0;
+          d[i + 2] = (110 - depth * 15) | 0;
         } else {
-          d[i] = (70 + depth * 40) | 0;
-          d[i + 1] = (120 + depth * 30) | 0;
-          d[i + 2] = (95 + depth * 20) | 0;
+          d[i] = (95 + depth * 35) | 0;
+          d[i + 1] = (145 + depth * 25) | 0;
+          d[i + 2] = (105 + depth * 20) | 0;
         }
         d[i + 3] = 255;
         if (!this.solid(x, y - 1)) {
@@ -288,7 +289,7 @@
         { x: W - 140, team: 1, name: 'Blue', tex: 'cuke-blue', glow: 0xfff27a },
       ];
       for (const s of specs) {
-        const sprite = this.add.image(s.x, padY, s.tex).setDepth(10).setScale(1.6);
+        const sprite = this.add.image(s.x, padY, s.tex).setDepth(10).setScale(1.25);
         const cuke = {
           x: s.x, y: padY, vx: 0, vy: 0, hp: 100, team: s.team, alive: true,
           name: s.name, glow: s.glow, sprite, light: null, point: null,
@@ -644,14 +645,19 @@
   }
 
   const config = {
-    type: Phaser.AUTO,
+    type: Phaser.CANVAS, // Canvas: crisp pixels + reliable frame dumps for QA
     width: W,
     height: H,
     parent: 'game',
-    backgroundColor: '#041018',
+    backgroundColor: '#1a4a66',
     pixelArt: true,
     roundPixels: true,
     banner: false,
+    render: {
+      antialias: false,
+      pixelArt: true,
+      preserveDrawingBuffer: true,
+    },
     scale: {
       mode: Phaser.Scale.FIT,
       autoCenter: Phaser.Scale.CENTER_BOTH,
