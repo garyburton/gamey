@@ -4,7 +4,9 @@ Turn-based artillery (Worms-style) in the browser. Destructible terrain, wind, b
 
 ## Play
 
-Open the deployed site, or locally:
+**Live:** https://gamey-garyburtons-projects.vercel.app/
+
+Or locally:
 
 ```bash
 python3 -m http.server 8080
@@ -16,3 +18,7 @@ python3 -m http.server 8080
 ## Status
 
 Spike 001 — terrain + ballistics validated. Next: more weapons, then online (PeerJS).
+
+## Repo
+
+https://github.com/garyburton/gamey
