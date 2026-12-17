@@ -1,0 +1,664 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Gamey</title>
+  <style>
+    :root {
+      --bg: #0b1220;
+      --panel: #121a2b;
+      --ink: #e8eefc;
+      --muted: #8b9bb8;
+      --red: #ff5a5f;
+      --blue: #4da3ff;
+      --accent: #f0c14b;
+      --ok: #3dd68c;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0; height: 100%;
+      background: var(--bg); color: var(--ink);
+      font: 14px/1.4 ui-sans-serif, system-ui, sans-serif;
+      overflow: hidden;
+    }
+    #wrap {
+      display: grid;
+      grid-template-rows: auto auto auto;
+      height: 100%;
+      gap: 8px;
+      padding: 10px;
+      overflow: auto;
+    }
+    header, footer {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 12px; flex-wrap: wrap;
+      background: var(--panel);
+      border: 1px solid #243049;
+      border-radius: 10px;
+      padding: 8px 12px;
+    }
+    h1 { font-size: 15px; margin: 0; font-weight: 650; letter-spacing: 0.02em; }
+    .meta { color: var(--muted); font-size: 12px; }
+    .pills { display: flex; gap: 8px; flex-wrap: wrap; }
+    .pill {
+      background: #1a2438; border: 1px solid #2a3a58; border-radius: 999px;
+      padding: 4px 10px; font-variant-numeric: tabular-nums;
+    }
+    .pill strong { color: var(--accent); }
+    .team-red strong { color: var(--red); }
+    .team-blue strong { color: var(--blue); }
+    #stage {
+      position: relative;
+      border-radius: 12px;
+      overflow: hidden;
+      border: 1px solid #243049;
+      background: #87ceeb;
+      width: 100%;
+      max-width: 960px;
+      margin: 0 auto;
+      aspect-ratio: 960 / 540;
+      min-height: 280px;
+    }
+    canvas { display: block; width: 100%; height: 100%; image-rendering: pixelated; cursor: crosshair; }
+    .hint kbd {
+      background: #1a2438; border: 1px solid #334666; border-bottom-width: 2px;
+      border-radius: 5px; padding: 1px 6px; font-size: 11px; color: var(--ink);
+    }
+    #powerBar {
+      position: absolute; left: 12px; bottom: 12px; width: 160px; height: 10px;
+      background: #0006; border-radius: 6px; overflow: hidden; display: none;
+      border: 1px solid #fff3;
+    }
+    #powerFill { height: 100%; width: 0%; background: linear-gradient(90deg, var(--ok), var(--accent), var(--red)); }
+    #banner {
+      position: absolute; inset: 0; display: none; place-items: center;
+      background: #0008; font-size: 28px; font-weight: 700; letter-spacing: 0.04em;
+      text-shadow: 0 2px 12px #000;
+    }
+  </style>
+</head>
+<body>
+  <div id="wrap">
+    <header>
+      <div>
+        <h1>Gamey</h1>
+        <div class="meta">Worms-style artillery · destructible terrain · hot-seat 2 players</div>
+      </div>
+      <div class="pills">
+        <div class="pill" id="turnPill">Turn: <strong>Red</strong></div>
+        <div class="pill">Wind: <strong id="windLabel">→ 0</strong></div>
+        <div class="pill">Weapon: <strong>Bazooka</strong></div>
+        <button id="fireBtn" type="button" style="border:1px solid #2a3a58;background:#1a2438;color:#e8eefc;border-radius:999px;padding:4px 12px;cursor:pointer">Hold to charge / release to fire</button>
+        <button id="resetBtn" type="button" style="border:1px solid #2a3a58;background:#1a2438;color:#e8eefc;border-radius:999px;padding:4px 12px;cursor:pointer">New map</button>
+      </div>
+    </header>
+    <div id="stage">
+      <canvas id="c"></canvas>
+      <div id="powerBar"><div id="powerFill"></div></div>
+      <div id="banner"></div>
+    </div>
+    <footer class="hint">
+      <div>
+        <kbd>A</kbd>/<kbd>D</kbd> aim · hold <kbd>Space</kbd> or mouse to charge · release to fire · <kbd>R</kbd> new map
+      </div>
+      <div class="meta">Pixel mask terrain · gravity + wind · circle carve</div>
+    </footer>
+  </div>
+<script>
+(() => {
+  const W = 960, H = 540;
+  const GRAVITY = 0.18;
+  const MAX_POWER = 14;
+  const WORM_R = 8;
+  const TURN_TIME = 30;
+
+  const canvas = document.getElementById('c');
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  canvas.width = W; canvas.height = H;
+
+  const powerBar = document.getElementById('powerBar');
+  const powerFill = document.getElementById('powerFill');
+  const windLabel = document.getElementById('windLabel');
+  const turnPill = document.getElementById('turnPill');
+  const banner = document.getElementById('banner');
+
+  // Terrain mask: 1 = solid, 0 = air. Parallel painted buffer for looks.
+  let mask = new Uint8Array(W * H);
+  let wind = 0;
+  let worms = [];
+  let active = 0; // index into worms
+  let aim = -0.6; // radians, 0 = right, negative = up-right
+  let charging = false;
+  let power = 0;
+  let projectile = null;
+  let particles = [];
+  let phase = 'aim'; // aim | flight | settle | over
+  let settleTimer = 0;
+  let turnLeft = TURN_TIME;
+  let lastTs = performance.now();
+  let keys = Object.create(null);
+
+  function idx(x, y) { return (y|0) * W + (x|0); }
+  function solid(x, y) {
+    x = x|0; y = y|0;
+    if (x < 0 || x >= W || y < 0 || y >= H) return y >= H; // floor below = solid-ish (drown later)
+    return mask[idx(x, y)] === 1;
+  }
+  function setSolid(x, y, v) {
+    x = x|0; y = y|0;
+    if (x < 0 || x >= W || y < 0 || y >= H) return;
+    mask[idx(x, y)] = v ? 1 : 0;
+  }
+
+  function noise1(x) {
+    // cheap value noise
+    const s = Math.sin(x * 12.9898) * 43758.5453;
+    return s - Math.floor(s);
+  }
+  function fbm(x) {
+    let v = 0, a = 0.5, f = 1;
+    for (let i = 0; i < 5; i++) {
+      v += a * noise1(x * f);
+      f *= 2.03; a *= 0.5;
+    }
+    return v;
+  }
+
+  function generateTerrain(seed = Math.random() * 1e6) {
+    mask.fill(0);
+    const waterY = H - 36;
+    for (let x = 0; x < W; x++) {
+      const n = fbm((x + seed) * 0.004);
+      const hill = 180 + n * 220 + Math.sin((x + seed) * 0.012) * 40;
+      const top = Math.max(80, Math.min(H - 80, hill|0));
+      for (let y = top; y < H; y++) {
+        // water stays air for drowning, ground above waterline solid
+        if (y < waterY) setSolid(x, y, 1);
+        else if (y >= waterY && top < waterY) {
+          // underwater soil under islands that reach water — keep submerged dirt
+          setSolid(x, y, 1);
+        }
+      }
+      // carve a few caves
+      if (n > 0.72) {
+        const cy = top + 40 + (n * 30)|0;
+        carveCircle(x, cy, 18 + (n * 12)|0, false);
+      }
+    }
+    // flat pads for spawns — raise solid pillars so worms always have ground
+    for (const sx of [140, W - 140]) {
+      for (let dx = -50; dx <= 50; dx++) {
+        const x = sx + dx;
+        if (x < 0 || x >= W) continue;
+        for (let y = 0; y < H; y++) setSolid(x, y, 0);
+        const padTop = waterY - 110;
+        for (let y = padTop; y < H; y++) setSolid(x, y, 1); // dirt into the seabed
+      }
+    }
+  }
+
+  function carveCircle(cx, cy, r, redraw = true) {
+    const r2 = r * r;
+    const x0 = Math.max(0, (cx - r)|0), x1 = Math.min(W - 1, (cx + r)|0);
+    const y0 = Math.max(0, (cy - r)|0), y1 = Math.min(H - 1, (cy + r)|0);
+    for (let y = y0; y <= y1; y++) {
+      for (let x = x0; x <= x1; x++) {
+        const dx = x - cx, dy = y - cy;
+        if (dx * dx + dy * dy <= r2) setSolid(x, y, 0);
+      }
+    }
+  }
+
+  function paintTerrain() {
+    const img = ctx.createImageData(W, H);
+    const d = img.data;
+    const waterY = H - 36;
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        const i = (y * W + x) * 4;
+        if (y >= waterY) {
+          // water
+          const wave = Math.sin(x * 0.08 + performance.now() * 0.002) * 2;
+          if (y < waterY + 4 + wave) {
+            d[i] = 70; d[i+1] = 160; d[i+2] = 220; d[i+3] = 180;
+          } else {
+            d[i] = 30; d[i+1] = 90; d[i+2] = 160; d[i+3] = 220;
+          }
+          continue;
+        }
+        if (mask[idx(x, y)]) {
+          // dirt with slight depth banding
+          const depth = Math.min(1, (y - 80) / 400);
+          d[i] = (90 + depth * 40)|0;
+          d[i+1] = (140 - depth * 30)|0;
+          d[i+2] = (55)|0;
+          d[i+3] = 255;
+          // grass lip
+          if (!solid(x, y - 1)) {
+            d[i] = 60; d[i+1] = 170; d[i+2] = 70;
+          }
+        } else {
+          // sky gradient
+          const t = y / H;
+          d[i] = (135 - t * 40)|0;
+          d[i+1] = (206 - t * 40)|0;
+          d[i+2] = (235 - t * 20)|0;
+          d[i+3] = 255;
+        }
+      }
+    }
+    // clouds (cheap)
+    ctx.putImageData(img, 0, 0);
+  }
+
+  function findSpawn(preferredX) {
+    const waterY = H - 36;
+    // search outward for a solid surface with air above
+    for (let radius = 0; radius < 200; radius += 4) {
+      for (const sign of [0, -1, 1]) {
+        if (radius === 0 && sign !== 0) continue;
+        const x = preferredX + sign * radius;
+        if (x < 20 || x >= W - 20) continue;
+        for (let y = 40; y < waterY - 4; y++) {
+          if (!solid(x, y) && solid(x, y + 1)) {
+            // need a bit of flat footing
+            let flat = 0;
+            for (let dx = -4; dx <= 4; dx++) if (solid(x + dx, y + 1)) flat++;
+            if (flat >= 6) return { x, y: y - WORM_R + 1 };
+          }
+        }
+      }
+    }
+    return { x: preferredX, y: 120 };
+  }
+
+  function placeWorms() {
+    const waterY = H - 36;
+    const padY = waterY - 110 - WORM_R;
+    worms = [
+      { x: 140, y: padY, vx: 0, vy: 0, hp: 100, team: 0, alive: true, name: 'Red' },
+      { x: W - 140, y: padY, vx: 0, vy: 0, hp: 100, team: 1, alive: true, name: 'Blue' },
+    ];
+    for (const w of worms) dropWorm(w);
+    active = 0;
+    aim = -0.55;
+    window.__worms = () => worms.map(w => ({ name: w.name, x: w.x|0, y: w.y|0, hp: w.hp, alive: w.alive }));
+    window.__explode = (x, y) => explode(x, y, 32, 50);
+    window.__phase = () => phase;
+  }
+
+  function dropWorm(w) {
+    // fall until standing on solid
+    w.vy = 0;
+    for (let i = 0; i < H; i++) {
+      if (feetOnGround(w)) break;
+      w.y += 1;
+      if (w.y > H - 20) { w.alive = false; w.hp = 0; break; }
+    }
+  }
+
+  function feetOnGround(w) {
+    // sample a few points under feet
+    for (let dx = -3; dx <= 3; dx++) {
+      if (solid(w.x + dx, w.y + WORM_R + 1)) return true;
+    }
+    return false;
+  }
+
+  function wormCollides(w, nx, ny) {
+    for (let a = 0; a < Math.PI * 2; a += Math.PI / 6) {
+      const px = nx + Math.cos(a) * (WORM_R - 1);
+      const py = ny + Math.sin(a) * (WORM_R - 1);
+      if (solid(px, py)) return true;
+    }
+    return false;
+  }
+
+  function applyGravityWorms(dtScale) {
+    let moving = false;
+    for (const w of worms) {
+      if (!w.alive) continue;
+      w.vy += GRAVITY * 0.9 * dtScale;
+      let nx = w.x + w.vx * dtScale;
+      let ny = w.y + w.vy * dtScale;
+      // horizontal slide
+      if (!wormCollides(w, nx, w.y)) w.x = nx;
+      else w.vx *= -0.2;
+      if (!wormCollides(w, w.x, ny)) {
+        w.y = ny;
+        moving = true;
+      } else {
+        if (w.vy > 8) {
+          const fallDmg = Math.min(40, ((w.vy - 8) * 4)|0);
+          w.hp -= fallDmg;
+          spawnBurst(w.x, w.y, '#fff', 6);
+          if (w.hp <= 0) { w.alive = false; w.hp = 0; }
+        }
+        w.vy = 0;
+        w.vx *= 0.6;
+      }
+      // drown
+      if (w.y > H - 28) {
+        w.alive = false; w.hp = 0;
+        spawnBurst(w.x, w.y, '#4da3ff', 12);
+      }
+      if (Math.abs(w.vx) > 0.05 || Math.abs(w.vy) > 0.05) moving = true;
+    }
+    return moving;
+  }
+
+  function spawnBurst(x, y, color, n) {
+    for (let i = 0; i < n; i++) {
+      particles.push({
+        x, y,
+        vx: (Math.random() - 0.5) * 6,
+        vy: (Math.random() - 0.5) * 6 - 2,
+        life: 30 + Math.random() * 20,
+        color,
+      });
+    }
+  }
+
+  function newWind() {
+    wind = (Math.random() * 2 - 1) * 0.08;
+    const dir = wind > 0.01 ? '→' : wind < -0.01 ? '←' : '·';
+    const mag = Math.abs(wind * 100).toFixed(0);
+    windLabel.textContent = `${dir} ${mag}`;
+  }
+
+  function setTurnUI() {
+    const w = worms[active];
+    if (!w || !w.alive) return;
+    turnPill.className = 'pill ' + (w.team === 0 ? 'team-red' : 'team-blue');
+    turnPill.innerHTML = `Turn: <strong>${w.name}</strong> · ${Math.ceil(turnLeft)}s`;
+  }
+
+  function nextTurn() {
+    const alive = worms.filter(w => w.alive);
+    if (alive.length <= 1) {
+      phase = 'over';
+      const winner = alive[0];
+      banner.style.display = 'grid';
+      banner.textContent = winner ? `${winner.name} wins!` : 'Draw';
+      banner.style.color = winner ? (winner.team === 0 ? 'var(--red)' : 'var(--blue)') : '#fff';
+      return;
+    }
+    let i = active;
+    for (let n = 0; n < worms.length; n++) {
+      i = (i + 1) % worms.length;
+      if (worms[i].alive) { active = i; break; }
+    }
+    const w = worms[active];
+    aim = w.team === 0 ? -0.55 : Math.PI + 0.55;
+    turnLeft = TURN_TIME;
+    newWind();
+    phase = 'aim';
+    setTurnUI();
+  }
+
+  function fire() {
+    if (phase !== 'aim' || !worms[active]?.alive) return;
+    const w = worms[active];
+    const pwr = Math.max(2.5, power);
+    projectile = {
+      x: w.x + Math.cos(aim) * (WORM_R + 4),
+      y: w.y + Math.sin(aim) * (WORM_R + 4),
+      vx: Math.cos(aim) * pwr,
+      vy: Math.sin(aim) * pwr,
+      r: 3,
+      trail: [],
+    };
+    power = 0;
+    charging = false;
+    powerBar.style.display = 'none';
+    phase = 'flight';
+  }
+
+  function explode(x, y, radius = 28, damage = 45) {
+    carveCircle(x, y, radius);
+    paintTerrain();
+    spawnBurst(x, y, '#f0c14b', 18);
+    spawnBurst(x, y, '#ff5a5f', 10);
+    for (const w of worms) {
+      if (!w.alive) continue;
+      const dx = w.x - x, dy = w.y - y;
+      const dist = Math.sqrt(dx * dx + dy * dy);
+      if (dist < radius + WORM_R) {
+        const falloff = 1 - dist / (radius + WORM_R);
+        w.hp -= (damage * falloff)|0;
+        const knock = falloff * 8;
+        w.vx += (dx / (dist || 1)) * knock;
+        w.vy += (dy / (dist || 1)) * knock - 3;
+        if (w.hp <= 0) { w.alive = false; w.hp = 0; }
+      }
+    }
+    projectile = null;
+    phase = 'settle';
+    settleTimer = 0.6;
+  }
+
+  function updateProjectile(dtScale) {
+    if (!projectile) return;
+    const p = projectile;
+    p.vy += GRAVITY * dtScale;
+    p.vx += wind * dtScale;
+    const steps = 4;
+    for (let s = 0; s < steps; s++) {
+      p.x += p.vx * dtScale / steps;
+      p.y += p.vy * dtScale / steps;
+      p.trail.push({ x: p.x, y: p.y });
+      if (p.trail.length > 40) p.trail.shift();
+      if (p.x < 0 || p.x >= W || p.y >= H) {
+        explode(p.x, Math.min(p.y, H - 1), 22, 30);
+        return;
+      }
+      if (p.y > 0 && solid(p.x, p.y)) {
+        explode(p.x, p.y, 28, 45);
+        return;
+      }
+      for (const w of worms) {
+        if (!w.alive || w === worms[active]) continue;
+        const dx = w.x - p.x, dy = w.y - p.y;
+        if (dx * dx + dy * dy < (WORM_R + 2) * (WORM_R + 2)) {
+          explode(p.x, p.y, 28, 50);
+          return;
+        }
+      }
+    }
+  }
+
+  function draw() {
+    paintTerrain();
+
+    // trail
+    if (projectile) {
+      ctx.strokeStyle = 'rgba(255,240,180,0.55)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      for (let i = 0; i < projectile.trail.length; i++) {
+        const t = projectile.trail[i];
+        if (i === 0) ctx.moveTo(t.x, t.y); else ctx.lineTo(t.x, t.y);
+      }
+      ctx.stroke();
+      ctx.fillStyle = '#fff6c2';
+      ctx.beginPath();
+      ctx.arc(projectile.x, projectile.y, 3.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // worms
+    for (const w of worms) {
+      if (!w.alive) continue;
+      const color = w.team === 0 ? '#ff5a5f' : '#4da3ff';
+      // body
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.arc(w.x, w.y, WORM_R, 0, Math.PI * 2);
+      ctx.fill();
+      // eye
+      ctx.fillStyle = '#fff';
+      ctx.beginPath();
+      ctx.arc(w.x + (w.team === 0 ? 3 : -3), w.y - 2, 2.2, 0, Math.PI * 2);
+      ctx.fill();
+      // hp bar
+      ctx.fillStyle = '#0008';
+      ctx.fillRect(w.x - 14, w.y - WORM_R - 10, 28, 4);
+      ctx.fillStyle = w.hp > 40 ? '#3dd68c' : '#f0c14b';
+      if (w.hp <= 20) ctx.fillStyle = '#ff5a5f';
+      ctx.fillRect(w.x - 14, w.y - WORM_R - 10, 28 * (w.hp / 100), 4);
+      // name
+      ctx.fillStyle = '#fff';
+      ctx.font = '11px ui-sans-serif, system-ui';
+      ctx.textAlign = 'center';
+      ctx.fillText(w.name, w.x, w.y - WORM_R - 14);
+    }
+
+    // aim reticle
+    if (phase === 'aim' && worms[active]?.alive) {
+      const w = worms[active];
+      const len = 40 + power * 3;
+      ctx.strokeStyle = 'rgba(255,255,255,0.85)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(w.x, w.y);
+      ctx.lineTo(w.x + Math.cos(aim) * len, w.y + Math.sin(aim) * len);
+      ctx.stroke();
+      // dotted power dots
+      for (let i = 1; i <= 5; i++) {
+        const t = i / 5;
+        const px = w.x + Math.cos(aim) * (18 + t * 50);
+        const py = w.y + Math.sin(aim) * (18 + t * 50);
+        ctx.fillStyle = `rgba(240,193,75,${0.3 + t * 0.5})`;
+        ctx.beginPath();
+        ctx.arc(px, py, 2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // particles
+    for (const p of particles) {
+      ctx.globalAlpha = Math.max(0, p.life / 40);
+      ctx.fillStyle = p.color;
+      ctx.fillRect(p.x, p.y, 3, 3);
+      ctx.globalAlpha = 1;
+    }
+
+    // wind arrow
+    ctx.save();
+    ctx.translate(W / 2, 28);
+    ctx.fillStyle = '#0005';
+    ctx.fillRect(-50, -12, 100, 24);
+    ctx.fillStyle = '#e8eefc';
+    ctx.font = '12px ui-sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('WIND', 0, -16);
+    ctx.strokeStyle = '#f0c14b';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(-wind * 400, 0);
+    ctx.lineTo(wind * 400, 0);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function tick(ts) {
+    const dt = Math.min(0.05, (ts - lastTs) / 1000);
+    lastTs = ts;
+    const dtScale = dt * 60; // tuned around 60fps units
+
+    if (phase === 'aim') {
+      if (keys['a'] || keys['arrowleft']) aim -= 0.03 * dtScale;
+      if (keys['d'] || keys['arrowright']) aim += 0.03 * dtScale;
+      if (charging) {
+        power = Math.min(MAX_POWER, power + 0.18 * dtScale);
+        powerBar.style.display = 'block';
+        powerFill.style.width = `${(power / MAX_POWER) * 100}%`;
+      }
+      turnLeft -= dt;
+      setTurnUI();
+      if (turnLeft <= 0) nextTurn();
+    } else if (phase === 'flight') {
+      updateProjectile(dtScale);
+    } else if (phase === 'settle') {
+      const moving = applyGravityWorms(dtScale);
+      settleTimer -= dt;
+      if (!moving && settleTimer <= 0) nextTurn();
+    }
+
+    // always drip gravity a bit during aim so post-explosion settling finishes
+    if (phase === 'aim') applyGravityWorms(dtScale * 0.5);
+
+    for (const p of particles) {
+      p.x += p.vx; p.y += p.vy; p.vy += 0.15; p.life -= 1;
+    }
+    particles = particles.filter(p => p.life > 0);
+
+    draw();
+    requestAnimationFrame(tick);
+  }
+
+  function reset() {
+    banner.style.display = 'none';
+    generateTerrain();
+    paintTerrain();
+    placeWorms();
+    newWind();
+    phase = 'aim';
+    projectile = null;
+    particles = [];
+    power = 0;
+    charging = false;
+    turnLeft = TURN_TIME;
+    setTurnUI();
+  }
+
+  window.addEventListener('keydown', (e) => {
+    const k = e.key.toLowerCase();
+    keys[k] = true;
+    if (e.code === 'Space') keys[' '] = true;
+    if (k === 'r') { reset(); return; }
+    if ((k === ' ' || e.code === 'Space') && phase === 'aim') {
+      e.preventDefault();
+      if (!charging) { charging = true; power = 0; }
+    }
+  });
+  window.addEventListener('keyup', (e) => {
+    const k = e.key.toLowerCase();
+    keys[k] = false;
+    if (e.code === 'Space') keys[' '] = false;
+    if ((k === ' ' || e.code === 'Space') && charging) fire();
+  });
+
+  canvas.addEventListener('mousedown', (e) => {
+    if (phase !== 'aim') return;
+    charging = true; power = 0;
+  });
+  window.addEventListener('mouseup', () => {
+    if (charging) fire();
+  });
+  canvas.addEventListener('mousemove', (e) => {
+    if (phase !== 'aim' || !worms[active]?.alive) return;
+    const rect = canvas.getBoundingClientRect();
+    const sx = (e.clientX - rect.left) * (W / rect.width);
+    const sy = (e.clientY - rect.top) * (H / rect.height);
+    const w = worms[active];
+    aim = Math.atan2(sy - w.y, sx - w.x);
+  });
+
+  const fireBtn = document.getElementById('fireBtn');
+  fireBtn.addEventListener('mousedown', (e) => {
+    e.preventDefault();
+    if (phase !== 'aim') return;
+    charging = true; power = 0;
+  });
+  fireBtn.addEventListener('mouseup', () => { if (charging) fire(); });
+  fireBtn.addEventListener('mouseleave', () => { if (charging) fire(); });
+  document.getElementById('resetBtn').addEventListener('click', () => reset());
+
+  reset();
+  requestAnimationFrame(tick);
+})();
+</script>
+</body>
+</html>
