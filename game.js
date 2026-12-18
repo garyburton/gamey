@@ -37,6 +37,7 @@
   const pointers = new Map();
   let pinchStart = null;
   let aimingPointer = null;
+  let panDrag = null; // { id, x, y, panned }
 
   function noise1(x) {
     const s = Math.sin(x * 12.9898) * 43758.5453;
@@ -203,38 +204,57 @@
       this.mat.fill(0);
       const waterY = H - 40;
 
-      // Smooth heightfield (low-frequency) — avoids barcode vertical slices
+      // Multi-scale heightfield: big hills + mid ridges + fine bumps
       const raw = new Float32Array(W);
       for (let x = 0; x < W; x++) {
-        const n = fbm((x + seed) * 0.0028);
-        const n2 = fbm((x + seed) * 0.006 + 90);
-        raw[x] = 175 + n * 200 + n2 * 55 + Math.sin((x + seed) * 0.008) * 28;
+        const n = fbm((x + seed) * 0.0024);
+        const n2 = fbm((x + seed) * 0.007 + 90);
+        const n3 = fbm((x + seed) * 0.018 + 17);
+        const ridge = Math.abs(fbm((x + seed) * 0.011 + 3) - 0.5) * 70;
+        raw[x] = 155 + n * 195 + n2 * 70 + n3 * 36 + ridge
+          + Math.sin((x + seed) * 0.0075) * 22
+          + Math.sin((x + seed) * 0.021) * 12;
       }
       const heights = new Int16Array(W);
-      // Two-pass wide blur → soft hills, fewer column steps
       const mid = new Float32Array(W);
       for (let x = 0; x < W; x++) {
         let acc = 0, wsum = 0;
-        for (let k = -18; k <= 18; k++) {
+        for (let k = -16; k <= 16; k++) {
           const xx = Phaser.Math.Clamp(x + k, 0, W - 1);
-          const w = 1 / (1 + k * k * 0.035);
+          const w = 1 / (1 + k * k * 0.04);
           acc += raw[xx] * w; wsum += w;
         }
         mid[x] = acc / wsum;
       }
       for (let x = 0; x < W; x++) {
         let acc = 0, wsum = 0;
-        for (let k = -8; k <= 8; k++) {
+        for (let k = -6; k <= 6; k++) {
           const xx = Phaser.Math.Clamp(x + k, 0, W - 1);
-          const w = 1 / (1 + k * k * 0.06);
+          const w = 1 / (1 + k * k * 0.08);
           acc += mid[xx] * w; wsum += w;
         }
-        heights[x] = Math.max(95, Math.min(H - 95, (acc / wsum) | 0));
+        // Re-inject a little mid-frequency detail after blur for surface variation
+        const detail = (fbm((x + seed) * 0.014 + 50) - 0.5) * 28;
+        heights[x] = Math.max(100, Math.min(H - 90, (acc / wsum + detail) | 0));
       }
-      // Flatten tiny 1px jaggies that read as vertical stripes
       for (let x = 1; x < W - 1; x++) {
         if (heights[x] !== heights[x - 1] && heights[x] !== heights[x + 1] && heights[x - 1] === heights[x + 1]) {
           heights[x] = heights[x - 1];
+        }
+      }
+      // Soften spawn neighbourhoods so cukes can stand — same materials/look, no flat shelves
+      for (const sx of [140, W - 140]) {
+        let avg = 0, n = 0;
+        for (let dx = -48; dx <= 48; dx++) {
+          avg += heights[Phaser.Math.Clamp(sx + dx, 0, W - 1)]; n++;
+        }
+        avg = (avg / n) | 0;
+        avg = Math.max(150, Math.min(H - 130, avg));
+        for (let dx = -48; dx <= 48; dx++) {
+          const x = sx + dx;
+          if (x < 0 || x >= W) continue;
+          const t = 1 - Math.abs(dx) / 48;
+          heights[x] = (Phaser.Math.Linear(heights[x], avg, t * t * 0.65)) | 0;
         }
       }
 
@@ -248,7 +268,7 @@
           let m = 1;
           if (depth > 18 && strata > 0.55) m = 2;
           if (depth > 40 && strata > 0.7) m = 2;
-          if (depth < 10 && strata > 0.68) m = 4; // shell shelf near surface flats
+          if (depth < 8 && strata > 0.82) m = 4; // sparse shell patches, not spawn-wide shelves
           this.mat[this.idx(x, y)] = m;
         }
       }
@@ -290,18 +310,6 @@
         this.carveCircle(cx, top + 28 + noise1(k) * 20, 12 + noise1(k + 1) * 8, false);
       }
 
-      for (const sx of [140, W - 140]) {
-        for (let dx = -52; dx <= 52; dx++) {
-          const x = sx + dx;
-          if (x < 0 || x >= W) continue;
-          for (let y = 0; y < H; y++) { this.setSolid(x, y, 0); this.mat[this.idx(x, y)] = 0; }
-          const padTop = waterY - 120;
-          for (let y = padTop; y < H; y++) {
-            this.setSolid(x, y, 1);
-            this.mat[this.idx(x, y)] = y > waterY - 8 ? 1 : 2;
-          }
-        }
-      }
       this.placeFlora();
       this.paintTerrain();
     }
@@ -312,14 +320,14 @@
       // Clump centers with gaps — not a comb of thin verticals every N px
       for (let c = 0; c < 10; c++) {
         const cx = (40 + noise1(seed + c * 7.7) * (W - 80)) | 0;
-        if (Math.abs(cx - 140) < 70 || Math.abs(cx - (W - 140)) < 70) continue;
+        if (Math.abs(cx - 140) < 28 || Math.abs(cx - (W - 140)) < 28) continue;
         const cy = this.surfaceY(cx);
         if (cy < 110 || cy > H - 55) continue;
         const clump = 2 + (noise1(c + seed) * 3) | 0;
         for (let i = 0; i < clump; i++) {
           const x = cx + ((noise1(c * 10 + i) - 0.5) * 28) | 0;
           if (x < 12 || x >= W - 12) continue;
-          if (Math.abs(x - 140) < 55 || Math.abs(x - (W - 140)) < 55) continue;
+          if (Math.abs(x - 140) < 22 || Math.abs(x - (W - 140)) < 22) continue;
           const y = this.surfaceY(x);
           this.flora.push({
             kind: 'weed',
@@ -337,7 +345,7 @@
         const y = this.surfaceY(x);
         if (this.mat[this.idx(x, y)] !== 3) continue;
         if (noise1(x * 0.15 + seed) < 0.4) continue;
-        if (Math.abs(x - 140) < 60 || Math.abs(x - (W - 140)) < 60) continue;
+        if (Math.abs(x - 140) < 24 || Math.abs(x - (W - 140)) < 24) continue;
         this.flora.push({
           kind: 'anemone', x, y,
           h: 12 + (noise1(x) * 10) | 0,
@@ -348,7 +356,7 @@
       // Sparse shells on flats
       for (let x = 30; x < W - 30; x += 22) {
         if (noise1(x * 0.11 + seed) < 0.55) continue;
-        if (Math.abs(x - 140) < 60 || Math.abs(x - (W - 140)) < 60) continue;
+        if (Math.abs(x - 140) < 24 || Math.abs(x - (W - 140)) < 24) continue;
         const y = this.surfaceY(x);
         const left = this.surfaceY(x - 8), right = this.surfaceY(x + 8);
         if (Math.abs(left - right) > 8) continue; // only gentle slopes
@@ -632,17 +640,16 @@
         try { c.point?.destroy(); } catch (_) {}
       }
       this.cukes = [];
-      const waterY = H - 40;
-      const padY = waterY - 120 - BODY_R;
       const specs = [
         { x: 140, team: 0, name: 'Red', sheet: 'cuke-red', idle: 'red-idle', charge: 'red-charge', glow: 0x7dffd2 },
         { x: W - 140, team: 1, name: 'Blue', sheet: 'cuke-blue', idle: 'blue-idle', charge: 'blue-charge', glow: 0xfff27a },
       ];
       for (const s of specs) {
-        const sprite = this.add.sprite(s.x, padY, s.sheet, 0).setDepth(10).setScale(1.35);
+        const sy = this.surfaceY(s.x) - BODY_R - 1;
+        const sprite = this.add.sprite(s.x, sy, s.sheet, 0).setDepth(10).setScale(1.35);
         sprite.play(s.idle);
         const cuke = {
-          x: s.x, y: padY, vx: 0, vy: 0, hp: 100, team: s.team, alive: true,
+          x: s.x, y: sy, vx: 0, vy: 0, hp: 100, team: s.team, alive: true,
           name: s.name, glow: s.glow, sprite, idle: s.idle, charge: s.charge,
           light: null, point: null,
         };
@@ -1211,27 +1218,20 @@
     if (e.target.closest('#stageHud')) return;
     if (!sceneRef) return;
     e.preventDefault();
+    try { canvasHost.setPointerCapture(e.pointerId); } catch (_) {}
     pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (pointers.size === 1) {
+      // Tap = aim later; drag = pan. Don't aim until we know it wasn't a drag.
       aimingPointer = e.pointerId;
-      const p = sceneRef.cameras.main.getWorldPoint(e.clientX - canvasHost.getBoundingClientRect().left, e.clientY - canvasHost.getBoundingClientRect().top);
-      // getWorldPoint needs game coords relative to canvas
-      const rect = sceneRef.game.canvas.getBoundingClientRect();
-      const gx = (e.clientX - rect.left) * (W / rect.width);
-      const gy = (e.clientY - rect.top) * (H / rect.height);
-      const wp = sceneRef.cameras.main.getWorldPoint(gx, gy);
-      sceneRef.aimAtWorld(wp.x, wp.y);
+      panDrag = { id: e.pointerId, x: e.clientX, y: e.clientY, panned: false };
       pinchStart = null;
     } else if (pointers.size === 2) {
       aimingPointer = null;
+      panDrag = null;
       const [a, b] = pointerList();
       pinchStart = {
         dist: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)),
         zoom: sceneRef.cameras.main.zoom,
-        midX: (a.x + b.x) / 2,
-        midY: (a.y + b.y) / 2,
-        scrollX: sceneRef.cameras.main.scrollX,
-        scrollY: sceneRef.cameras.main.scrollY,
         midWorld: (() => {
           const rect = sceneRef.game.canvas.getBoundingClientRect();
           const mx = ((a.x + b.x) / 2 - rect.left) * (W / rect.width);
@@ -1247,29 +1247,49 @@
     e.preventDefault();
     pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     const rect = sceneRef.game.canvas.getBoundingClientRect();
+    const cam = sceneRef.cameras.main;
     if (pointers.size === 2 && pinchStart) {
       const [a, b] = pointerList();
       const dist = Math.max(1, Math.hypot(a.x - b.x, a.y - b.y));
       const newZoom = pinchStart.zoom * (dist / pinchStart.dist);
-      sceneRef.cameras.main.setZoom(Phaser.Math.Clamp(newZoom, ZOOM_MIN, ZOOM_MAX));
+      cam.setZoom(Phaser.Math.Clamp(newZoom, ZOOM_MIN, ZOOM_MAX));
       const midX = (a.x + b.x) / 2, midY = (a.y + b.y) / 2;
       const gx = (midX - rect.left) * (W / rect.width);
       const gy = (midY - rect.top) * (H / rect.height);
-      const wp = sceneRef.cameras.main.getWorldPoint(gx, gy);
-      sceneRef.cameras.main.scrollX += pinchStart.midWorld.x - wp.x;
-      sceneRef.cameras.main.scrollY += pinchStart.midWorld.y - wp.y;
+      const wp = cam.getWorldPoint(gx, gy);
+      cam.scrollX += pinchStart.midWorld.x - wp.x;
+      cam.scrollY += pinchStart.midWorld.y - wp.y;
       sceneRef.clampCam();
-    } else if (pointers.size === 1 && aimingPointer === e.pointerId) {
+    } else if (pointers.size === 1 && panDrag && panDrag.id === e.pointerId) {
+      const dx = e.clientX - panDrag.x;
+      const dy = e.clientY - panDrag.y;
+      if (!panDrag.panned && (Math.abs(dx) > 7 || Math.abs(dy) > 7)) {
+        panDrag.panned = true;
+        aimingPointer = null; // this gesture is a pan, not an aim
+      }
+      if (panDrag.panned) {
+        const worldDx = dx * (W / rect.width) / cam.zoom;
+        const worldDy = dy * (H / rect.height) / cam.zoom;
+        cam.centerOn(cam.midPoint.x - worldDx, cam.midPoint.y - worldDy);
+        panDrag.x = e.clientX;
+        panDrag.y = e.clientY;
+        sceneRef.clampCam();
+      }
+    }
+  });
+
+  function endPointer(e) {
+    if (panDrag && panDrag.id === e.pointerId && !panDrag.panned && sceneRef) {
+      // Tap → aim
+      const rect = sceneRef.game.canvas.getBoundingClientRect();
       const gx = (e.clientX - rect.left) * (W / rect.width);
       const gy = (e.clientY - rect.top) * (H / rect.height);
       const wp = sceneRef.cameras.main.getWorldPoint(gx, gy);
       sceneRef.aimAtWorld(wp.x, wp.y);
     }
-  });
-
-  function endPointer(e) {
     pointers.delete(e.pointerId);
     if (aimingPointer === e.pointerId) aimingPointer = null;
+    if (panDrag && panDrag.id === e.pointerId) panDrag = null;
     if (pointers.size < 2) pinchStart = null;
   }
   canvasHost.addEventListener('pointerup', endPointer);
