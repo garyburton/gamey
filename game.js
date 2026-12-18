@@ -132,6 +132,7 @@
       }).setDepth(5);
 
       this.cukeLights = [];
+      this.waterGfx = this.add.graphics().setDepth(-1);
       this.floraGfx = this.add.graphics().setDepth(8);
       this.aimGfx = this.add.graphics().setDepth(20);
       this.fxGfx = this.add.graphics().setDepth(15);
@@ -210,14 +211,31 @@
         raw[x] = 175 + n * 200 + n2 * 55 + Math.sin((x + seed) * 0.008) * 28;
       }
       const heights = new Int16Array(W);
+      // Two-pass wide blur → soft hills, fewer column steps
+      const mid = new Float32Array(W);
       for (let x = 0; x < W; x++) {
         let acc = 0, wsum = 0;
-        for (let k = -10; k <= 10; k++) {
+        for (let k = -18; k <= 18; k++) {
           const xx = Phaser.Math.Clamp(x + k, 0, W - 1);
-          const w = 1 / (1 + k * k * 0.08);
+          const w = 1 / (1 + k * k * 0.035);
           acc += raw[xx] * w; wsum += w;
         }
+        mid[x] = acc / wsum;
+      }
+      for (let x = 0; x < W; x++) {
+        let acc = 0, wsum = 0;
+        for (let k = -8; k <= 8; k++) {
+          const xx = Phaser.Math.Clamp(x + k, 0, W - 1);
+          const w = 1 / (1 + k * k * 0.06);
+          acc += mid[xx] * w; wsum += w;
+        }
         heights[x] = Math.max(95, Math.min(H - 95, (acc / wsum) | 0));
+      }
+      // Flatten tiny 1px jaggies that read as vertical stripes
+      for (let x = 1; x < W - 1; x++) {
+        if (heights[x] !== heights[x - 1] && heights[x] !== heights[x + 1] && heights[x - 1] === heights[x + 1]) {
+          heights[x] = heights[x - 1];
+        }
       }
 
       for (let x = 0; x < W; x++) {
@@ -397,63 +415,60 @@
       const ctx = canvas.getContext('2d');
       const img = ctx.createImageData(W, H);
       const d = img.data;
-      const seed = this.terrainSeed;
-      // precompute tops for rim lighting
       const tops = new Int16Array(W);
       for (let x = 0; x < W; x++) tops[x] = this.surfaceY(x);
+      this.tops = tops;
 
       for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
         const i = (y * W + x) * 4;
         if (!this.solid(x, y)) {
-          const t = y / H;
-          // deep water gradient + soft caustics
-          let r = 48 + t * 45;
-          let g = 118 + t * 55;
-          let b = 168 + t * 40;
-          const cau = Math.sin((x + seed * 0.01) * 0.09 + y * 0.045) * Math.sin(x * 0.035 - y * 0.02);
-          const spark = Math.max(0, cau) * 28;
-          r += spark * 0.35; g += spark * 0.7; b += spark;
-          // slight murk near seabed
-          if (y > tops[x] - 30 && tops[x] < H - 1) {
-            const near = 1 - Math.min(1, (tops[x] - y) / 30);
-            r = r * (1 - near * 0.15) + 90 * near * 0.15;
-            g = g * (1 - near * 0.1) + 130 * near * 0.1;
-          }
-          d[i] = r | 0; d[i + 1] = g | 0; d[i + 2] = b | 0; d[i + 3] = 255;
+          // Transparent — animated water/caustics drawn underneath each frame
+          d[i] = 0; d[i + 1] = 0; d[i + 2] = 0; d[i + 3] = 0;
           continue;
         }
         const top = tops[x];
         const m = this.mat[this.idx(x, y)] || 1;
+        // Blend material colour with neighbours to kill column banding
         let [r, g, b] = this.matColor(m, x, y, top);
-        // fake directional light from top-left (pseudo-3D pixel face)
+        if (x > 0 && x < W - 1 && this.solid(x - 1, y) && this.solid(x + 1, y)) {
+          const [rl, gl, bl] = this.matColor(this.mat[this.idx(x - 1, y)] || 1, x - 1, y, tops[x - 1]);
+          const [rr, gg, bb] = this.matColor(this.mat[this.idx(x + 1, y)] || 1, x + 1, y, tops[x + 1]);
+          r = (r * 0.5 + rl * 0.25 + rr * 0.25) | 0;
+          g = (g * 0.5 + gl * 0.25 + gg * 0.25) | 0;
+          b = (b * 0.5 + bl * 0.25 + bb * 0.25) | 0;
+        }
         const up = !this.solid(x, y - 1);
-        const left = !this.solid(x - 1, y);
-        const right = !this.solid(x + 1, y);
-        if (up) { r = Math.min(255, r + 42); g = Math.min(255, g + 38); b = Math.min(255, b + 28); }
-        else if (left) { r = Math.min(255, r + 18); g = Math.min(255, g + 16); b = Math.min(255, b + 12); }
-        else if (right) { r = Math.max(0, r - 22); g = Math.max(0, g - 20); b = Math.max(0, b - 18); }
-        else {
-          // interior darken slightly with depth into dirt
-          const buried = Math.min(1, (y - top) / 50);
-          r = (r * (1 - buried * 0.18)) | 0;
-          g = (g * (1 - buried * 0.18)) | 0;
-          b = (b * (1 - buried * 0.18)) | 0;
-        }
-        // Soft surface highlight (not a neon vertical tick on every column)
+        // Mild AO from blocked neighbours — avoid hard left/right face stripes
+        let occ = 0;
+        if (this.solid(x - 1, y)) occ++;
+        if (this.solid(x + 1, y)) occ++;
+        if (this.solid(x, y + 1)) occ++;
+        if (this.solid(x - 1, y - 1)) occ++;
+        if (this.solid(x + 1, y - 1)) occ++;
+        const ao = 1 - occ * 0.045;
+        r = (r * ao) | 0; g = (g * ao) | 0; b = (b * ao) | 0;
         if (up) {
+          // Broad plateau highlight (horizontal), not a per-column neon edge
+          const plateau = (tops[Math.max(0, x - 3)] === top && tops[Math.min(W - 1, x + 3)] === top);
+          const boost = plateau ? 34 : 18;
           if (m === 3) {
-            r = Math.min(255, (r * 0.55 + 180) | 0);
-            g = Math.min(255, (g * 0.45 + 100) | 0);
-            b = Math.min(255, (b * 0.45 + 150) | 0);
+            r = Math.min(255, (r * 0.65 + 160) | 0);
+            g = Math.min(255, (g * 0.55 + 95) | 0);
+            b = Math.min(255, (b * 0.55 + 140) | 0);
           } else {
-            r = Math.min(255, (r + 28) | 0);
-            g = Math.min(255, (g + 36) | 0);
-            b = Math.min(255, (b + 22) | 0);
+            r = Math.min(255, r + boost);
+            g = Math.min(255, g + boost + 6);
+            b = Math.min(255, b + (boost * 0.6) | 0);
           }
+        } else {
+          const buried = Math.min(1, (y - top) / 55);
+          r = (r * (1 - buried * 0.2)) | 0;
+          g = (g * (1 - buried * 0.2)) | 0;
+          b = (b * (1 - buried * 0.2)) | 0;
         }
-        // speckles
-        if ((noise1(x * 1.7 + y * 2.3) > 0.92) && m === 1) {
-          r = Math.min(255, r + 25); g = Math.min(255, g + 15);
+        // Fine grain — mostly horizontal frequency
+        if ((noise1(x * 0.08 + y * 0.55) > 0.9) && m === 1) {
+          r = Math.min(255, r + 18); g = Math.min(255, g + 12);
         }
         d[i] = r; d[i + 1] = g; d[i + 2] = b; d[i + 3] = 255;
       }
@@ -464,6 +479,54 @@
       this.terrainImage.setDisplaySize(W, H);
       this.terrainImage.setAlpha(1);
       this.terrainImage.setLighting(false);
+    }
+
+    drawWater() {
+      const g = this.waterGfx;
+      if (!g) return;
+      g.clear();
+      const tops = this.tops;
+      // Depth bands
+      for (let band = 0; band < 8; band++) {
+        const y0 = (H * band / 8) | 0;
+        const y1 = (H * (band + 1) / 8) | 0;
+        const t = band / 7;
+        const col = Phaser.Display.Color.GetColor(
+          (42 + t * 50) | 0, (105 + t * 60) | 0, (150 + t * 45) | 0
+        );
+        g.fillStyle(col, 1);
+        g.fillRect(0, y0, W, y1 - y0 + 1);
+      }
+      // Moving caustic dapples (drift with current)
+      const t = this.t;
+      const drift = t * (22 + this.current * 140);
+      for (let i = 0; i < 36; i++) {
+        const baseX = (i * 89.3 + 40) % (W + 80);
+        const x = ((baseX + drift * (0.6 + (i % 5) * 0.12)) % (W + 80)) - 40;
+        const y = 30 + ((i * 67.1 + t * 8) % (H - 60));
+        const pulse = 0.5 + 0.5 * Math.sin(t * 2.1 + i * 0.7);
+        const a = 0.045 + pulse * 0.07;
+        g.fillStyle(0xd8f6ff, a);
+        g.fillEllipse(x, y, 48 + (i % 4) * 10, 14 + (i % 3) * 6);
+        g.fillStyle(0xffffff, a * 0.45);
+        g.fillEllipse(x + 6, y - 2, 18, 6);
+      }
+      // Secondary slower layer
+      for (let i = 0; i < 18; i++) {
+        const x = ((i * 140 + t * (10 + this.current * 60)) % (W + 100)) - 50;
+        const y = 60 + (i * 97) % (H - 100);
+        g.fillStyle(0xa8e4ff, 0.035 + 0.03 * Math.sin(t * 1.3 + i));
+        g.fillEllipse(x, y, 70, 20);
+      }
+      // Murk just above seabed
+      if (tops) {
+        g.fillStyle(0x3a5a48, 0.12);
+        for (let x = 0; x < W; x += 4) {
+          const top = tops[x];
+          if (top >= H - 1) continue;
+          g.fillRect(x, Math.max(0, top - 22), 4, 22);
+        }
+      }
     }
 
     carveCircle(cx, cy, r, spawnDebris = false) {
@@ -955,6 +1018,7 @@
       }
 
       for (const c of this.cukes) if (c.alive) this.syncCuke(c);
+      this.drawWater();
       this.drawFlora();
       this.drawOverlay();
     }
