@@ -138,7 +138,13 @@
       this.hudGfx = this.add.graphics().setDepth(30);
 
       this.input.addPointer(2);
-      this.resetMatch();
+      try {
+        this.resetMatch();
+      } catch (e) {
+        console.error('Gamey boot failed', e);
+        window.__bootErr = String(e && e.stack || e);
+        throw e;
+      }
 
       // expose debug hooks
       window.__gamey = this;
@@ -195,40 +201,77 @@
       this.mask.fill(0);
       this.mat.fill(0);
       const waterY = H - 40;
+
+      // Smooth heightfield (low-frequency) — avoids barcode vertical slices
+      const raw = new Float32Array(W);
       for (let x = 0; x < W; x++) {
-        const n = fbm((x + seed) * 0.004);
-        const n2 = fbm((x + seed) * 0.011 + 40);
-        const hill = 165 + n * 235 + Math.sin((x + seed) * 0.012) * 36;
-        const top = Math.max(88, Math.min(H - 88, hill | 0));
+        const n = fbm((x + seed) * 0.0028);
+        const n2 = fbm((x + seed) * 0.006 + 90);
+        raw[x] = 175 + n * 200 + n2 * 55 + Math.sin((x + seed) * 0.008) * 28;
+      }
+      const heights = new Int16Array(W);
+      for (let x = 0; x < W; x++) {
+        let acc = 0, wsum = 0;
+        for (let k = -10; k <= 10; k++) {
+          const xx = Phaser.Math.Clamp(x + k, 0, W - 1);
+          const w = 1 / (1 + k * k * 0.08);
+          acc += raw[xx] * w; wsum += w;
+        }
+        heights[x] = Math.max(95, Math.min(H - 95, (acc / wsum) | 0));
+      }
+
+      for (let x = 0; x < W; x++) {
+        const top = heights[x];
         for (let y = top; y < H; y++) {
           this.setSolid(x, y, 1);
-          const depth = (y - top) / Math.max(1, H - top);
-          let m = 1; // sand
-          if (depth > 0.22 && n2 > 0.55) m = 2; // rock band
-          if (depth < 0.12 && n > 0.62 && (x % 17) > 8) m = 3; // coral near surface
-          if (y > waterY - 6) m = 1;
-          // shell beds on gentle flats
-          if (depth < 0.08 && n2 < 0.35 && (noise1(x * 0.2 + seed) > 0.72)) m = 4;
+          const depth = y - top;
+          // Horizontal strata materials (not per-column stripes)
+          const strata = fbm(y * 0.045 + seed * 0.001) + fbm(x * 0.01 + y * 0.02) * 0.35;
+          let m = 1;
+          if (depth > 18 && strata > 0.55) m = 2;
+          if (depth > 40 && strata > 0.7) m = 2;
+          if (depth < 10 && strata > 0.68) m = 4; // shell shelf near surface flats
           this.mat[this.idx(x, y)] = m;
         }
-        if (n > 0.72) this.carveCircle(x, top + 36 + (n * 24) | 0, 14 + (n * 10) | 0, false);
       }
-      // coral boulder clusters
-      for (let k = 0; k < 9; k++) {
-        const cx = (80 + noise1(seed + k * 9.1) * (W - 160)) | 0;
-        if (Math.abs(cx - 140) < 70 || Math.abs(cx - (W - 140)) < 70) continue;
-        let top = 0;
-        for (let y = 0; y < H; y++) if (this.solid(cx, y)) { top = y; break; }
-        if (!top) continue;
-        const rr = 10 + (noise1(seed + k) * 14) | 0;
-        for (let dy = -rr; dy <= 2; dy++) for (let dx = -rr; dx <= rr; dx++) {
-          if (dx * dx + dy * dy > rr * rr) continue;
-          const x = cx + dx, y = top + dy;
-          if (x < 1 || x >= W - 1 || y < 1 || y >= H) continue;
-          this.setSolid(x, y, 1);
-          this.mat[this.idx(x, y)] = 3;
+
+      // Chunky coral mounds (wide, rounded — not thin towers)
+      for (let k = 0; k < 7; k++) {
+        const cx = (90 + noise1(seed + k * 11.3) * (W - 180)) | 0;
+        if (Math.abs(cx - 140) < 85 || Math.abs(cx - (W - 140)) < 85) continue;
+        const top = heights[cx];
+        const radX = 16 + (noise1(seed + k * 2) * 18) | 0;
+        const radY = 10 + (noise1(seed + k * 3) * 12) | 0;
+        for (let dy = -radY; dy <= radY * 0.35; dy++) {
+          for (let dx = -radX; dx <= radX; dx++) {
+            const nx = dx / radX, ny = dy / radY;
+            if (nx * nx + ny * ny > 1) continue;
+            const x = cx + dx, y = top + dy - 2;
+            if (x < 2 || x >= W - 2 || y < 2 || y >= H - 1) continue;
+            this.setSolid(x, y, 1);
+            this.mat[this.idx(x, y)] = 3;
+          }
+        }
+        // secondary lobe
+        const lx = cx + ((noise1(k + 4) - 0.5) * radX * 1.2) | 0;
+        for (let dy = -radY * 0.6; dy <= 2; dy++) {
+          for (let dx = -radX * 0.55; dx <= radX * 0.55; dx++) {
+            if ((dx * dx) / (radX * radX * 0.3) + (dy * dy) / (radY * radY * 0.4) > 1) continue;
+            const x = lx + dx, y = top + dy;
+            if (x < 2 || x >= W - 2 || y < 2 || y >= H - 1) continue;
+            this.setSolid(x, y, 1);
+            this.mat[this.idx(x, y)] = 3;
+          }
         }
       }
+
+      // Occasional overhang caves (horizontal cuts, not vertical stripes)
+      for (let k = 0; k < 5; k++) {
+        const cx = (120 + noise1(seed * 0.2 + k) * (W - 240)) | 0;
+        const top = heights[cx];
+        this.carveCircle(cx, top + 28 + noise1(k) * 20, 12 + noise1(k + 1) * 8, false);
+      }
+
       for (const sx of [140, W - 140]) {
         for (let dx = -52; dx <= 52; dx++) {
           const x = sx + dx;
@@ -245,52 +288,63 @@
       this.paintTerrain();
     }
 
+    placeFlora() {
+      this.flora = [];
+      const seed = this.terrainSeed;
+      // Clump centers with gaps — not a comb of thin verticals every N px
+      for (let c = 0; c < 10; c++) {
+        const cx = (40 + noise1(seed + c * 7.7) * (W - 80)) | 0;
+        if (Math.abs(cx - 140) < 70 || Math.abs(cx - (W - 140)) < 70) continue;
+        const cy = this.surfaceY(cx);
+        if (cy < 110 || cy > H - 55) continue;
+        const clump = 2 + (noise1(c + seed) * 3) | 0;
+        for (let i = 0; i < clump; i++) {
+          const x = cx + ((noise1(c * 10 + i) - 0.5) * 28) | 0;
+          if (x < 12 || x >= W - 12) continue;
+          if (Math.abs(x - 140) < 55 || Math.abs(x - (W - 140)) < 55) continue;
+          const y = this.surfaceY(x);
+          this.flora.push({
+            kind: 'weed',
+            x, y,
+            h: 22 + (noise1(x * 0.2 + i) * 34) | 0,
+            phase: noise1(x * 0.3 + i) * Math.PI * 2,
+            shade: 0.8 + noise1(i + c) * 0.25,
+            blades: 1 + (noise1(i * 3 + c) > 0.55 ? 1 : 0),
+            thick: 3.2 + noise1(i + 9) * 2.2,
+          });
+        }
+      }
+      // Anemone clusters on coral
+      for (let x = 24; x < W - 24; x += 18) {
+        const y = this.surfaceY(x);
+        if (this.mat[this.idx(x, y)] !== 3) continue;
+        if (noise1(x * 0.15 + seed) < 0.4) continue;
+        if (Math.abs(x - 140) < 60 || Math.abs(x - (W - 140)) < 60) continue;
+        this.flora.push({
+          kind: 'anemone', x, y,
+          h: 12 + (noise1(x) * 10) | 0,
+          phase: noise1(x * 0.9) * Math.PI * 2,
+          hue: noise1(x + 3) > 0.5 ? 0 : 1,
+        });
+      }
+      // Sparse shells on flats
+      for (let x = 30; x < W - 30; x += 22) {
+        if (noise1(x * 0.11 + seed) < 0.55) continue;
+        if (Math.abs(x - 140) < 60 || Math.abs(x - (W - 140)) < 60) continue;
+        const y = this.surfaceY(x);
+        const left = this.surfaceY(x - 8), right = this.surfaceY(x + 8);
+        if (Math.abs(left - right) > 8) continue; // only gentle slopes
+        this.flora.push({
+          kind: 'shell', x: x + (noise1(x) * 6 - 3), y,
+          phase: noise1(x) * Math.PI, size: 4 + (noise1(x * 1.3) * 5) | 0,
+        });
+      }
+    }
+
     surfaceY(x) {
       x = Phaser.Math.Clamp(x | 0, 0, W - 1);
       for (let y = 0; y < H; y++) if (this.solid(x, y)) return y;
       return H - 1;
-    }
-
-    placeFlora() {
-      this.flora = [];
-      const seed = this.terrainSeed;
-      for (let x = 18; x < W - 18; x += 7) {
-        if (Math.abs(x - 140) < 58 || Math.abs(x - (W - 140)) < 58) continue;
-        const y = this.surfaceY(x);
-        if (y < 100 || y > H - 50) continue;
-        const r = noise1(x * 0.17 + seed);
-        if (r > 0.55) {
-          // seaweed
-          this.flora.push({
-            kind: 'weed', x, y, h: 28 + (noise1(x + seed) * 46) | 0,
-            phase: noise1(x * 0.3) * Math.PI * 2,
-            shade: 0.75 + noise1(x * 0.5) * 0.35,
-            blades: 2 + (noise1(seed + x) * 3) | 0,
-          });
-        } else if (r > 0.38) {
-          this.flora.push({
-            kind: 'anemone', x, y, h: 10 + (noise1(x * 2) * 10) | 0,
-            phase: noise1(x * 0.9) * Math.PI * 2,
-            hue: noise1(x + 3) > 0.5 ? 0 : 1,
-          });
-        } else if (r > 0.22) {
-          this.flora.push({
-            kind: 'shell', x: x + (noise1(x) * 4 - 2), y,
-            phase: noise1(x) * Math.PI, size: 3 + (noise1(x * 1.3) * 4) | 0,
-          });
-        }
-      }
-      // denser weed beds in coral mat zones
-      for (let x = 20; x < W - 20; x += 5) {
-        const y = this.surfaceY(x);
-        if (this.mat[this.idx(x, y)] !== 3) continue;
-        if (noise1(x * 0.4 + seed) < 0.45) continue;
-        this.flora.push({
-          kind: 'weed', x, y, h: 36 + (noise1(x) * 40) | 0,
-          phase: noise1(x * 1.1) * Math.PI * 2,
-          shade: 0.9, blades: 3,
-        });
-      }
     }
 
     cullFlora() {
@@ -385,10 +439,17 @@
           g = (g * (1 - buried * 0.18)) | 0;
           b = (b * (1 - buried * 0.18)) | 0;
         }
-        // bioluminescent algae rim on top surface
+        // Soft surface highlight (not a neon vertical tick on every column)
         if (up) {
-          if (m === 3) { r = 255; g = 140; b = 200; }
-          else { r = Math.min(255, 70 + (r * 0.25) | 0); g = Math.min(255, 230); b = Math.min(255, 200); }
+          if (m === 3) {
+            r = Math.min(255, (r * 0.55 + 180) | 0);
+            g = Math.min(255, (g * 0.45 + 100) | 0);
+            b = Math.min(255, (b * 0.45 + 150) | 0);
+          } else {
+            r = Math.min(255, (r + 28) | 0);
+            g = Math.min(255, (g + 36) | 0);
+            b = Math.min(255, (b + 22) | 0);
+          }
         }
         // speckles
         if ((noise1(x * 1.7 + y * 2.3) > 0.92) && m === 1) {
@@ -902,55 +963,62 @@
       const g = this.floraGfx;
       g.clear();
       const cur = this.current;
-      const curAmp = 18 + Math.abs(cur) * 220;
+      const curAmp = 14 + Math.abs(cur) * 160;
       for (const f of this.flora) {
         if (f.kind === 'weed') {
           for (let b = 0; b < f.blades; b++) {
-            const baseX = f.x + (b - (f.blades - 1) / 2) * 3.2;
+            const baseX = f.x + (b - (f.blades - 1) / 2) * (f.thick + 1);
             let x = baseX;
             let y = f.y;
-            const segs = 6;
-            const bladePhase = f.phase + b * 0.7;
-            g.lineStyle(2.2, Phaser.Display.Color.GetColor(
-              (20 * f.shade) | 0, (110 + 80 * f.shade) | 0, (70 + 40 * f.shade) | 0
-            ), 0.92);
-            g.beginPath();
-            g.moveTo(x, y);
-            for (let s = 1; s <= segs; s++) {
-              const t = s / segs;
-              const sway = cur * curAmp * t * t + Math.sin(this.t * (1.6 + Math.abs(cur) * 4) + bladePhase) * (4 + Math.abs(cur) * 28) * t;
-              x = baseX + sway;
-              y = f.y - f.h * t;
-              g.lineTo(x, y);
+            const segs = 5;
+            const bladePhase = f.phase + b * 0.9;
+            const col = Phaser.Display.Color.GetColor(
+              (18 * f.shade) | 0, (95 + 70 * f.shade) | 0, (55 + 35 * f.shade) | 0
+            );
+            const colHi = Phaser.Display.Color.GetColor(
+              (40 * f.shade) | 0, (150 + 60 * f.shade) | 0, (90 + 40 * f.shade) | 0
+            );
+            // ribbon: two parallel strokes = thicker frond, not a hairline
+            for (const [w, c, a] of [[f.thick, col, 0.88], [Math.max(1.5, f.thick * 0.35), colHi, 0.7]]) {
+              g.lineStyle(w, c, a);
+              g.beginPath();
+              g.moveTo(baseX, f.y);
+              for (let s = 1; s <= segs; s++) {
+                const t = s / segs;
+                const sway = cur * curAmp * t * t
+                  + Math.sin(this.t * (1.4 + Math.abs(cur) * 3.2) + bladePhase) * (3 + Math.abs(cur) * 20) * t;
+                x = baseX + sway;
+                y = f.y - f.h * t;
+                g.lineTo(x, y);
+              }
+              g.strokePath();
             }
-            g.strokePath();
-            // tip glow
-            g.fillStyle(0x7dffd2, 0.35 + Math.abs(cur) * 0.4);
-            g.fillCircle(x, y, 1.6);
+            g.fillStyle(0x9aefc8, 0.3 + Math.abs(cur) * 0.35);
+            g.fillCircle(x, y, Math.max(2, f.thick * 0.45));
           }
         } else if (f.kind === 'anemone') {
           const cols = f.hue ? [0xff7ab0, 0xffd0e8] : [0xffb070, 0xffe0a8];
           for (let k = 0; k < 7; k++) {
             const ang = -Math.PI / 2 + (k - 3) * 0.22;
-            const sway = cur * 35 + Math.sin(this.t * 2.4 + f.phase + k) * (3 + Math.abs(cur) * 16);
+            const sway = cur * 28 + Math.sin(this.t * 2.2 + f.phase + k) * (3 + Math.abs(cur) * 14);
             const len = f.h + (k % 2) * 3;
             const tx = f.x + Math.cos(ang) * len * 0.35 + sway * 0.15;
             const ty = f.y + Math.sin(ang) * len - 2;
-            g.lineStyle(2, cols[0], 0.9);
+            g.lineStyle(2.4, cols[0], 0.9);
             g.beginPath(); g.moveTo(f.x, f.y - 1); g.lineTo(tx, ty); g.strokePath();
             g.fillStyle(cols[1], 0.85);
-            g.fillCircle(tx, ty, 1.8);
+            g.fillCircle(tx, ty, 2.1);
           }
           g.fillStyle(0x5a3040, 0.9);
-          g.fillCircle(f.x, f.y, 3);
+          g.fillCircle(f.x, f.y, 3.5);
         } else if (f.kind === 'shell') {
-          g.lineStyle(1.5, 0xf2e2c0, 0.95);
+          g.fillStyle(0xf0e0c0, 0.9);
+          g.fillEllipse(f.x, f.y - 1, f.size * 1.6, f.size * 0.9);
+          g.lineStyle(1.2, 0xc4a882, 0.95);
+          g.strokeEllipse(f.x, f.y - 1, f.size * 1.6, f.size * 0.9);
+          g.lineStyle(1, 0xd4b48a, 0.7);
           g.beginPath();
-          g.arc(f.x, f.y - 1, f.size, Math.PI * 0.15, Math.PI * 0.85, false);
-          g.strokePath();
-          g.lineStyle(1, 0xd4b48a, 0.8);
-          g.beginPath();
-          g.arc(f.x, f.y - 1, f.size * 0.55, Math.PI * 0.2, Math.PI * 0.8, false);
+          g.arc(f.x, f.y - 1, f.size * 0.45, Math.PI * 0.15, Math.PI * 0.85, false);
           g.strokePath();
         }
       }
