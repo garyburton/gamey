@@ -55,13 +55,55 @@ Must be served over HTTP (module-free, but relative `assets/` need a server).
 
 ## Architecture notes
 
-- **Terrain:** `Uint8Array` mask + `paintTerrain()` uploads a canvas texture each carve. Gen = **fractal density** (domain-warped fBm + Y-fade threshold à la Fietkau/Worms community — Team17 seed format is closed). Soft coral bumps from noise, morphological cleanup, cull tiny floaters. No ellipse/circle stamps.
+- **Terrain:** `Uint8Array` mask + parallel `mat` + `paintTerrain()` uploads a canvas texture each carve. Generator is **heightfield-first** (see below) — not a whole-map density field.
 - **Sim:** custom gravity / current / circle carve; turn phases `aim → flight → settle → aim`.
 - **Cukes:** 4 per team, WA-scale sprites (`CUKE_SCALE=0.30` → ~17px; collision `BODY_R=9` like WA ~9×16). Face aim via `flipX`. Turn order R0→B0→R1→B1…
 - **Projectile:** weapon sprites + trail Graphics. Lifetime cap; always `clearProjectile()` before nulling.
 - **Zoom/pan:** Neo Geo discrete steps; cinematic wide on fire / punch-in on boom.
 - **Net:** Host simulates; guest sends `input` / receives `snap`+`carve`. Host=team 0, guest=team 1.
 - **Debug hooks:** `window.__gamey`, `__cukes()`, `__explode(x,y)`, `__phase()`, `GameyNet`.
+
+## Terrain generation (`generateTerrain`)
+
+Team17’s WA generator is unpublished (LEV = seed only). We use a **heightfield-first** pipeline inspired by community notes (Fietkau fBm for *caves*, irregular landmarks for silhouette) — not stamped circle swiss-cheese and not a pure 2D density fill.
+
+**Materials (`mat`):** `0` air · `1` sand · `2` rock · `3` coral · `4` shellbed · `5` wood (wreck).
+
+**Water:** dirt fills to `H-1`. `waterY = H - 14` is a thin overlay/drown line — not a blank air strip or thick bottom border.
+
+### Pipeline (order matters)
+
+1. **Irregular 1D skyline** — walk X with uneven gaps (~90–260px). Pick mixed height kinds (peak / high / mid / low / trough) in a **moderate** band (~110–335). Bias against strict peak↔trough alternation (that reads as a sine tooth). Soft-guarantee ≥1 peak and ≥1 trough if the walk missed them. Cosine-interpolate marks; add light 1D fBm crust only. Kill lone 1px spikes. **Do not** stack large sines, force even peak/trough/peak, or run aggressive midpoint-displacement / wide blur (washes hills into one slope).
+2. **Fill** — solid from `heights[x]` down to canvas bottom.
+3. **Local caves** — anisotropic domain-warped fBm pockets below the surface (high threshold ~0.64/0.40, roof margin, skip seabed slab). Target caveShare ~2–6%. Reject anything that opens a map-wide underground air row.
+4. **Chambers + arches** — 2–3 oval chambers with optional short tunnel stubs; 2–3 shallow undercut arches with a thick roof. Local only — never full-width.
+5. **Morph cleanup** — `scratch.set(mask)` first (zero-init scratch then `mask.set(scratch)` deletes the seabed border). 2-pass close/open on interior. Light skyline blend only for 1–2px feathers (`|Δ|≤4`). Cull floaters `<260` cells that don’t touch the floor. Re-force bottom ~12 rows solid.
+6. **Base materials** — depth + 2D fBm mottling (sand/rock/shell). No hard `((y/N)%K)` stripe bands.
+7. **Feature stamps AFTER materials** (so morph/materials don’t wipe them):
+   - `placeCoralBeds` — 3–5 coral mound patches (mat=3) + a few shell beds (mat=4) on gentle flats.
+   - `placeWreck` — one half-buried wood hull (mat=5) with carved hold, mast stump, and `_wreckProps` spar/ribs drawn in `drawFlora`.
+8. **Flora** — seaweed clumps; anemones + fan coral on coral mats; shells on flats/shell beds. Sway with current in `drawFlora`.
+9. **Paint** — `matColor` + mild AO + surface highlight → terrain texture.
+
+### Failure shapes already burned once (don’t reintroduce)
+
+| Bad look | Cause |
+|----------|--------|
+| Vertical barcode | Per-column height + flora every N px |
+| Floating ovals / swiss cheese | Many random `carveCircle` / ellipse stamps |
+| Map-wide cave strip | Pure 2D density + Y-fade as the *whole* fill |
+| Blank / thick bottom border | Air under a water Y, or morph into a zeroed scratch |
+| Feathery surface | High-freq fractal skyline without soft blend |
+| Sine-tooth skyline | Strict alternate peak/trough on even gaps, extreme amps |
+| “Basically smooth” hill | Over-blur / midpoint-displace after landmarks; judging span alone |
+
+### QA checklist for gen tweaks
+
+- Regenerate several seeds; plot **mask** `surfaceY` (not canvas RGB — sprites/UI fool PIL).
+- `bottomAir ≈ 0`; no underground row with huge air% across most columns.
+- Modest `caveShare`; coral/wood counts non-zero after feature stamps.
+- Skyline irregular (low lag autocorr, uneven peak spacing); span in a moderate band.
+- Dump overview + silhouette; **look at the pixels**. Don’t trust vision models on canvas dumps.
 
 ## Hard pitfalls (do not reintroduce)
 
@@ -112,9 +154,10 @@ Regenerate sheets with a small script (Pillow) or edit PNGs in place:
 
 1. ~~More weapons (depth charge, sticky tubules)~~ — shipped  
 2. ~~Underwater look: flora, current-sway seaweed, voxel debris~~ — shipped  
-3. Stronger cucumber sheets / facing walk frames  
-4. PeerJS 2P online (parked until look feels right)  
-5. Optional: Matter only for non-terrain debris — **not** for digging
+3. ~~Terrain: irregular hills + local caves + coral beds + wreck~~ — shipped  
+4. Stronger cucumber sheets / facing walk frames  
+5. PeerJS 2P online polish  
+6. Optional: Matter only for non-terrain debris — **not** for digging
 
 ### Weapons
 
