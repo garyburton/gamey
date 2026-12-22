@@ -269,44 +269,46 @@
       const invW = 1 / W;
       const rnd = this.spawnRng((seed * 997) | 0);
 
-      // --- 1) Strong 1D heightfield: dramatic peaks + troughs ---
-      const raw = new Float32Array(W);
-      for (let x = 0; x < W; x++) {
-        const u = x + seed * 0.02;
-        // Large rolling hills (high amplitude)
-        const big = Math.sin(u * 0.0048 + sx * 40) * 130
-          + Math.sin(u * 0.0024 + 1.7) * 100
-          + Math.sin(u * 0.0075 + sy) * 55;
-        // Occasional sharper peaks (ridge-ish)
-        const ridge = Math.pow(Math.abs(Math.sin(u * 0.0033 + sx * 12)), 1.6);
-        const peaks = (0.55 - ridge) * 90; // high when ridge is near 0
-        const mid = (fbm(u * 0.0038 + 9) - 0.5) * 70;
-        const fine = (fbm(u * 0.01 + 21) - 0.5) * 16;
-        raw[x] = 230 + big + peaks + mid + fine;
+      // --- 1) Forced peak/trough landmarks (Worms skyline, not a smooth roll) ---
+      // Strict alternate high/low control points across the map.
+      const marks = [];
+      marks.push({ x: 0, y: 210 + (rnd() * 70) | 0 });
+      const nInterior = 6; // 3 peaks + 3 troughs alternating
+      const startPeak = true; // always start with a peak so maps read "toothy"
+      for (let i = 0; i < nInterior; i++) {
+        const x = ((0.12 + (i + 0.5) / nInterior * 0.76) * (W - 1)
+          + (rnd() - 0.5) * 55) | 0;
+        const isPeak = startPeak ? (i % 2 === 0) : (i % 2 === 1);
+        const y = isPeak
+          ? (52 + (rnd() * 55) | 0)           // tall peak
+          : (370 + (rnd() * 85) | 0);         // deep trough
+        marks.push({ x: Phaser.Math.Clamp(x, 60, W - 60), y: Phaser.Math.Clamp(y, 48, H - 48), peak: isPeak });
       }
-      // Blur for smooth skyline — keep enough large-scale variation
+      marks.push({ x: W - 1, y: 200 + (rnd() * 90) | 0 });
+      marks.sort((a, b) => a.x - b.x);
+      for (let i = 1; i < marks.length; i++) {
+        if (marks[i].x <= marks[i - 1].x) marks[i].x = marks[i - 1].x + 40;
+      }
+      marks[marks.length - 1].x = W - 1;
+
+      // Smoothstep interpolate — still keeps big swings; slight plateau on peaks
       const heights = new Int16Array(W);
-      const midH = new Float32Array(W);
+      const smoothstep = (t) => t * t * (3 - 2 * t);
       for (let x = 0; x < W; x++) {
-        let acc = 0, wsum = 0;
-        for (let k = -14; k <= 14; k++) {
-          const xx = Phaser.Math.Clamp(x + k, 0, W - 1);
-          const w = 1 / (1 + k * k * 0.04);
-          acc += raw[xx] * w; wsum += w;
-        }
-        midH[x] = acc / wsum;
+        let i = 0;
+        while (i < marks.length - 2 && marks[i + 1].x < x) i++;
+        const a = marks[i], b = marks[i + 1];
+        const span = Math.max(1, b.x - a.x);
+        let t = Phaser.Math.Clamp((x - a.x) / span, 0, 1);
+        // Flatten near peak marks so tops read as plateaus not needles
+        if (a.peak && t < 0.18) t = 0;
+        if (b.peak && t > 0.82) t = 1;
+        t = smoothstep(t);
+        let y = a.y + (b.y - a.y) * t;
+        // Light crust only — don't wash out peaks
+        y += (fbm(x * 0.018 + sx * 3) - 0.5) * 14;
+        heights[x] = Phaser.Math.Clamp(y | 0, 48, H - 48);
       }
-      for (let x = 0; x < W; x++) {
-        let acc = 0, wsum = 0;
-        for (let k = -5; k <= 5; k++) {
-          const xx = Phaser.Math.Clamp(x + k, 0, W - 1);
-          const w = 1 / (1 + k * k * 0.09);
-          acc += midH[xx] * w; wsum += w;
-        }
-        // Allow tall peaks (~55) and deep troughs near water (~H-48)
-        heights[x] = Phaser.Math.Clamp((acc / wsum) | 0, 55, H - 48);
-      }
-      // Kill 1px spikes
       for (let x = 1; x < W - 1; x++) {
         if (heights[x] !== heights[x - 1] && heights[x] !== heights[x + 1]
           && heights[x - 1] === heights[x + 1]) heights[x] = heights[x - 1];
@@ -401,12 +403,12 @@
         this.mask.set(scratch);
       }
 
-      // Light skyline blend (anti-feather) without flattening hills
+      // Light skyline blend — only kill 1–2px feathers, don't flatten peaks
       for (let x = 2; x < W - 2; x++) {
         const t = this.surfaceY(x);
-        const avg = ((this.surfaceY(x - 2) + this.surfaceY(x - 1) + t
-          + this.surfaceY(x + 1) + this.surfaceY(x + 2)) / 5) | 0;
-        if (Math.abs(t - avg) <= 2) continue;
+        const avg = ((this.surfaceY(x - 1) + t + this.surfaceY(x + 1)) / 3) | 0;
+        if (Math.abs(t - avg) <= 1) continue;
+        if (Math.abs(t - avg) > 4) continue; // keep real slopes / cliffs
         if (t < avg) {
           for (let y = t; y < avg; y++) this.setSolid(x, y, 1);
         } else {
