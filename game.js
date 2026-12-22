@@ -278,17 +278,7 @@
           heights[x] = heights[x - 1];
         }
       }
-      // Soften both team spawn bands (4 cukes each side)
-      for (const band of [[90, 200], [W - 200, W - 90]]) {
-        const [lo, hi] = band;
-        let avg = 0, n = 0;
-        for (let x = lo; x <= hi; x++) { avg += heights[x]; n++; }
-        avg = Math.max(150, Math.min(H - 130, (avg / n) | 0));
-        for (let x = lo; x <= hi; x++) {
-          const t = 1 - Math.abs((x - (lo + hi) / 2) / ((hi - lo) / 2));
-          heights[x] = (Phaser.Math.Linear(heights[x], avg, Math.max(0, t) * 0.55)) | 0;
-        }
-      }
+      // Spawns are scattered later (Worms-style) — no side-pad softener
 
       for (let x = 0; x < W; x++) {
         const top = heights[x];
@@ -308,7 +298,6 @@
       // Chunky coral mounds (wide, rounded — not thin towers)
       for (let k = 0; k < 7; k++) {
         const cx = (90 + noise1(seed + k * 11.3) * (W - 180)) | 0;
-        if (Math.abs(cx - 140) < 85 || Math.abs(cx - (W - 140)) < 85) continue;
         const top = heights[cx];
         const radX = 16 + (noise1(seed + k * 2) * 18) | 0;
         const radY = 10 + (noise1(seed + k * 3) * 12) | 0;
@@ -665,6 +654,93 @@
       this.projectile = null;
     }
 
+    /** Seeded LCG — same seed ⇒ same spawn picks on host + guest. */
+    spawnRng(seed) {
+      let s = ((seed * 1000) | 0) >>> 0;
+      if (!s) s = 0x9e3779b9;
+      return () => {
+        s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+        return s / 4294967296;
+      };
+    }
+
+    /**
+     * Worms-style scatter: pick standable surface Xs with min spacing.
+     * Not pure uniform — skip steep / deep / edge columns.
+     */
+    pickSpawnXs(count, seed) {
+      const rnd = this.spawnRng(seed + 917);
+      const margin = 48;
+      const minDist = 78;
+      const candidates = [];
+      for (let x = margin; x < W - margin; x += 3) {
+        const y = this.surfaceY(x);
+        if (y < 90 || y > H - 65) continue;
+        const slope = Math.abs(this.surfaceY(x - 10) - this.surfaceY(x + 10));
+        if (slope > 26) continue;
+        // Prefer flatter shelves a bit (Worms-ish, not pure random)
+        const score = slope + Math.abs(y - (H * 0.55));
+        candidates.push({ x, score });
+      }
+      // Shuffle, then stable-ish preference for flatter mid-height shelves
+      for (let i = candidates.length - 1; i > 0; i--) {
+        const j = (rnd() * (i + 1)) | 0;
+        const tmp = candidates[i]; candidates[i] = candidates[j]; candidates[j] = tmp;
+      }
+      candidates.sort((a, b) => a.score - b.score);
+
+      const picked = [];
+      const tryAdd = (x, dist) => {
+        if (picked.every((px) => Math.abs(px - x) >= dist)) {
+          picked.push(x);
+          return true;
+        }
+        return false;
+      };
+      for (const c of candidates) {
+        if (picked.length >= count) break;
+        tryAdd(c.x, minDist);
+      }
+      // Relax spacing if map is cramped
+      if (picked.length < count) {
+        for (const c of candidates) {
+          if (picked.length >= count) break;
+          tryAdd(c.x, minDist * 0.65);
+        }
+      }
+      while (picked.length < count) {
+        const x = margin + ((rnd() * (W - margin * 2)) | 0);
+        if (!tryAdd(x, 40)) picked.push(x);
+      }
+      return picked;
+    }
+
+    /** Light local flatten under a spawn — same materials, just standable. */
+    softenSpawnAt(sx) {
+      const lo = Math.max(8, (sx - 36) | 0);
+      const hi = Math.min(W - 9, (sx + 36) | 0);
+      let avg = 0, n = 0;
+      for (let x = lo; x <= hi; x++) { avg += this.surfaceY(x); n++; }
+      avg = Math.max(120, Math.min(H - 80, (avg / n) | 0));
+      for (let x = lo; x <= hi; x++) {
+        const t = 1 - Math.abs(x - sx) / 36;
+        const target = (Phaser.Math.Linear(this.surfaceY(x), avg, Math.max(0, t) * t * 0.5)) | 0;
+        // Raise/lower mask surface toward target without changing mat identity much
+        let top = this.surfaceY(x);
+        if (target < top) {
+          for (let y = target; y < top; y++) {
+            this.setSolid(x, y, 1);
+            if (!this.mat[this.idx(x, y)]) this.mat[this.idx(x, y)] = 1;
+          }
+        } else if (target > top) {
+          for (let y = top; y < target; y++) {
+            this.setSolid(x, y, 0);
+            this.mat[this.idx(x, y)] = 0;
+          }
+        }
+      }
+    }
+
     placeCukes() {
       for (const c of this.cukes) {
         try { c.sprite?.destroy(); } catch (_) {}
@@ -676,19 +752,36 @@
         0: { teamName: 'Red Reef', names: ['Spike', 'Coral', 'Glow', 'Tide'] },
         1: { teamName: 'Blue Abyss', names: ['Ink', 'Surge', 'Pearl', 'Rift'] },
       };
-      const slots = [
-        ...[100, 128, 156, 184].map((x, i) => ({
-          x, team: 0, name: rosters[0].names[i] || `Red${i + 1}`,
+      const seed = this.terrainSeed || 1;
+      const xs = this.pickSpawnXs(8, seed);
+      for (const x of xs) this.softenSpawnAt(x);
+      this.paintTerrain();
+
+      // Assign 8 scattered Xs to units (mixed teams across the map)
+      const rnd = this.spawnRng(seed + 4242);
+      const assign = xs.slice();
+      for (let i = assign.length - 1; i > 0; i--) {
+        const j = (rnd() * (i + 1)) | 0;
+        const t = assign[i]; assign[i] = assign[j]; assign[j] = t;
+      }
+      const teamSpecs = [
+        ...[0, 1, 2, 3].map((i) => ({
+          team: 0, name: rosters[0].names[i] || `Red${i + 1}`,
           sheet: 'cuke-red', idle: 'red-idle', charge: 'red-charge', glow: 0x7dffd2,
+          x: assign[i],
         })),
-        ...[W - 100, W - 128, W - 156, W - 184].map((x, i) => ({
-          x, team: 1, name: rosters[1].names[i] || `Blue${i + 1}`,
+        ...[0, 1, 2, 3].map((i) => ({
+          team: 1, name: rosters[1].names[i] || `Blue${i + 1}`,
           sheet: 'cuke-blue', idle: 'blue-idle', charge: 'blue-charge', glow: 0xfff27a,
+          x: assign[4 + i],
         })),
       ];
-      // Interleave turn order: R0 B0 R1 B1 …
+      // Turn order still R0 B0 R1 B1 … (not left-to-right)
       const order = [];
-      for (let i = 0; i < 4; i++) { order.push(slots[i]); order.push(slots[4 + i]); }
+      for (let i = 0; i < 4; i++) {
+        order.push(teamSpecs[i]);
+        order.push(teamSpecs[4 + i]);
+      }
       for (const s of order) {
         const sy = this.surfaceY(s.x) - BODY_R - 1;
         const sprite = this.add.sprite(s.x, sy, s.sheet, 0).setDepth(10).setScale(0.55);
