@@ -170,6 +170,8 @@
 
       this.cukeLights = [];
       this.waterGfx = this.add.graphics().setDepth(-1);
+      this.waterOverlay = this.add.graphics().setDepth(6);
+      this.waterY = H - 36;
       this.lifeGfx = this.add.graphics().setDepth(-0.5); // distant fish/plankton behind dirt
       this.floraGfx = this.add.graphics().setDepth(8);
       this.bubbleGfx = this.add.graphics().setDepth(9); // cuke bubbles under units
@@ -255,105 +257,143 @@
     }
 
     generateTerrain(seed = Math.random() * 1e6) {
-      // Fractal density field (Worms-style) — Team17 seed format is closed;
-      // community approach: simplex/fBm + Y-fade threshold + domain warp
-      // (fietkau.blog; stacked noise layers). No stamped ellipses.
+      // Fractal density (Fietkau-style) + smoothed skyline. Dirt goes to the
+      // canvas bottom — water is a visual/gameplay overlay, not a blank strip.
       this.terrainSeed = seed;
       this.mask.fill(0);
       this.mat.fill(0);
       const sx = seed * 0.0017;
       const sy = seed * 0.0023 + 11.3;
-      const water = H - 40;
-
-      // Aspect-correct relative coords (width-normalized like Fietkau)
+      this.waterY = H - 36;
       const invW = 1 / W;
 
       for (let x = 0; x < W; x++) {
         const xRel = x * invW;
         for (let y = 0; y < H; y++) {
-          // Hard clear sky / water floor handled after
-          if (y >= water) continue;
+          // Domain warp — mild so the surface doesn't fray
+          const warpAmp = 0.045;
+          const wx = xRel + (fbm2(xRel * 1.8 + sx, y * invW * 1.8 + sy) - 0.5) * warpAmp;
+          const wy = y * invW + (fbm2(xRel * 1.8 + sx + 5.1, y * invW * 1.8 + sy + 3.7) - 0.5) * warpAmp;
 
-          // Domain warp — turns blobs into organic lobes (not ovals)
-          const warpAmp = 0.085;
-          const wx = xRel + (fbm2(xRel * 2.2 + sx, y * invW * 2.2 + sy) - 0.5) * warpAmp;
-          const wy = y * invW + (fbm2(xRel * 2.2 + sx + 5.1, y * invW * 2.2 + sy + 3.7) - 0.5) * warpAmp;
+          // Prefer lower frequencies near the eventual surface (less feather)
+          const freq = 2.85;
+          const n1 = fbm2(wx * freq + sx, wy * freq * 1.15 + sy);
+          const n2 = fbm2(wx * freq * 1.7 + sx + 19, wy * freq * 1.9 + sy + 7);
+          const noise = n1 * 0.82 + n2 * 0.18; // less high-freq foam
 
-          // Multi-octave fractal (fBm) — slightly anisotropic so caves run wider
-          const freq = 3.55;
-          const n1 = fbm2(wx * freq + sx, wy * freq * 1.2 + sy);
-          const n2 = fbm2(wx * freq * 2.15 + sx + 19, wy * freq * 2.5 + sy + 7);
-          const noise = n1 * 0.7 + n2 * 0.3;
+          const hills = fbm(xRel * 2.4 + sx * 0.7) * 0.55
+            + fbm(xRel * 4.6 + sx + 3) * 0.22
+            + Math.sin(xRel * Math.PI * 2.0 + sx) * 0.12;
 
-          // Strong low-freq hills across X (Worms silhouette varies a lot)
-          const hills = fbm(xRel * 2.6 + sx * 0.7) * 0.55
-            + fbm(xRel * 5.1 + sx + 3) * 0.25
-            + Math.sin(xRel * Math.PI * 2.2 + sx) * 0.12;
-
-          // Fietkau fade — a bit less vertical so hills/caves read
-          const fade = 0.42;
+          const fade = 0.44;
           const yNorm = y / (H - 1);
           const value = fade * yNorm
             + (1 - fade) * noise
-            + (hills - 0.45) * 0.28;
+            + (hills - 0.45) * 0.3;
 
-          const scallop = (fbm(xRel * 7 + sx) - 0.5) * 0.035;
-          const threshold = 0.46 + scallop;
-
-          if (value >= threshold) {
-            this.setSolid(x, y, 1);
-          }
+          const threshold = 0.455;
+          if (value >= threshold) this.setSolid(x, y, 1);
         }
       }
 
-      // Force a contiguous seabed slab so the map always has a floor
+      // Seabed slab to the very bottom — no empty strip under the map
       for (let x = 0; x < W; x++) {
-        const floorTop = water - 18 - ((fbm(x * 0.01 + sx) - 0.5) * 10) | 0;
-        for (let y = floorTop; y < water; y++) this.setSolid(x, y, 1);
+        const floorTop = H - 28 - ((fbm(x * 0.008 + sx) - 0.5) * 8) | 0;
+        for (let y = floorTop; y < H; y++) this.setSolid(x, y, 1);
       }
 
-      // Soften top: grow a few coral-ish protrusions from high-noise surface bumps
-      for (let x = 4; x < W - 4; x += 2) {
+      // --- Smooth feathery skyline: blur surfaceY, then shave/fill ---
+      const rawTop = new Int16Array(W);
+      for (let x = 0; x < W; x++) rawTop[x] = this.surfaceY(x);
+      const smoothTop = new Int16Array(W);
+      for (let pass = 0; pass < 3; pass++) {
+        const src = pass === 0 ? rawTop : smoothTop.slice();
+        for (let x = 0; x < W; x++) {
+          let acc = 0, wsum = 0;
+          for (let k = -14; k <= 14; k++) {
+            const xx = Phaser.Math.Clamp(x + k, 0, W - 1);
+            const w = 1 / (1 + k * k * 0.04);
+            acc += src[xx] * w; wsum += w;
+          }
+          smoothTop[x] = (acc / wsum) | 0;
+        }
+      }
+      for (let x = 0; x < W; x++) {
+        const target = Phaser.Math.Clamp(smoothTop[x], 70, H - 30);
+        // Clear feathery peaks above smoothed skyline (surface only)
+        for (let y = 0; y < target; y++) {
+          if (!this.solid(x, y)) continue;
+          // Keep only if this pixel is part of a cave roof (solid with solid above-left/right deep)
+          // Simple rule: anything above skyline that has air somewhere above in column is peak → clear
+          this.setSolid(x, y, 0);
+          this.mat[this.idx(x, y)] = 0;
+        }
+        // Fill divots down to skyline until we hit existing solid mass
+        for (let y = target; y < Math.min(H, target + 48); y++) {
+          if (this.solid(x, y)) break;
+          this.setSolid(x, y, 1);
+        }
+      }
+
+      // Soft coral mounds (smooth lobes, no noisy tips)
+      for (let x = 6; x < W - 6; x += 3) {
         const top = this.surfaceY(x);
-        if (top > H - 70 || top < 80) continue;
-        const bump = fbm2(x * 0.02 + sx, top * 0.01 + sy);
-        if (bump < 0.72) continue;
-        const h = (4 + (bump - 0.72) * 40) | 0;
-        const half = (3 + bump * 6) | 0;
+        if (top > H - 80 || top < 90) continue;
+        const bump = fbm2(x * 0.015 + sx, 0.4 + sy);
+        if (bump < 0.78) continue;
+        const h = (3 + (bump - 0.78) * 28) | 0;
+        const half = (4 + bump * 5) | 0;
         for (let dy = 1; dy <= h; dy++) {
-          const spread = Math.max(1, (half * (1 - dy / (h + 1))) | 0);
+          const t = 1 - dy / (h + 1);
+          const spread = Math.max(1, (half * t * t) | 0);
           for (let dx = -spread; dx <= spread; dx++) {
             const xx = x + dx, yy = top - dy;
             if (xx < 1 || xx >= W - 1 || yy < 1) continue;
-            // Organic edge: skip if noise low at tip
-            if (dy > h * 0.55 && fbm2(xx * 0.05, yy * 0.05 + sy) < 0.45) continue;
             this.setSolid(xx, yy, 1);
             this.mat[this.idx(xx, yy)] = 3;
           }
         }
       }
 
-      // Remove hairline dirt + tiny holes (one morphological open/close pass)
-      const scratch = new Uint8Array(this.mask);
-      for (let x = 1; x < W - 1; x++) {
-        for (let y = 1; y < H - 1; y++) {
-          let n = 0;
-          for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
-            if (dx === 0 && dy === 0) continue;
-            if (this.solid(x + dx, y + dy)) n++;
+      // Morphological close (fill notches) then open (kill hairs) — rounds feathers
+      const scratch = new Uint8Array(W * H);
+      const morph = (src, mode) => {
+        scratch.fill(0);
+        for (let x = 1; x < W - 1; x++) {
+          for (let y = 1; y < H - 1; y++) {
+            let n = 0;
+            for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+              if (src[(y + dy) * W + (x + dx)]) n++;
+            }
+            const i = y * W + x;
+            if (mode === 'close') scratch[i] = n >= 5 ? 1 : src[i]; // dilate-ish fill
+            else scratch[i] = (src[i] && n >= 4) ? 1 : 0; // erode thin bits
           }
-          const i = this.idx(x, y);
-          if (this.solid(x, y) && n <= 2) scratch[i] = 0; // kill thin hairs
-          else if (!this.solid(x, y) && n >= 7) scratch[i] = 1; // fill pinholes
-          else scratch[i] = this.mask[i];
+        }
+        src.set(scratch);
+      };
+      morph(this.mask, 'close');
+      morph(this.mask, 'close');
+      morph(this.mask, 'open');
+
+      // Second light skyline pass after morph
+      for (let x = 1; x < W - 1; x++) {
+        const t = this.surfaceY(x);
+        const avg = ((this.surfaceY(x - 1) + t + this.surfaceY(x + 1)) / 3) | 0;
+        if (t < avg - 1) {
+          for (let y = t; y < avg; y++) this.setSolid(x, y, 1);
+        } else if (t > avg + 2) {
+          for (let y = avg; y < t; y++) {
+            this.setSolid(x, y, 0);
+            this.mat[this.idx(x, y)] = 0;
+          }
         }
       }
-      this.mask.set(scratch);
 
-      // Drop tiny floating crumbs (connected components not touching bottom/floor)
+      // Cull tiny floaters
       const seen = new Uint8Array(W * H);
-      const minKeep = 180; // px — smaller floaters culled
-      for (let y = 0; y < water; y++) {
+      const minKeep = 220;
+      for (let y = 0; y < H; y++) {
         for (let x = 0; x < W; x++) {
           const start = this.idx(x, y);
           if (!this.mask[start] || seen[start]) continue;
@@ -364,7 +404,7 @@
           while (stack.length) {
             const i = stack.pop();
             const cx = i % W, cy = (i / W) | 0;
-            if (cy >= water - 20) touchesFloor = true;
+            if (cy >= H - 24) touchesFloor = true;
             for (let k = 0; k < 4; k++) {
               const nx = cx + (k === 0 ? -1 : k === 1 ? 1 : 0);
               const ny = cy + (k === 2 ? -1 : k === 3 ? 1 : 0);
@@ -377,26 +417,25 @@
             }
           }
           if (!touchesFloor && cells.length < minKeep) {
-            for (const i of cells) {
-              this.mask[i] = 0;
-              this.mat[i] = 0;
-            }
+            for (const i of cells) { this.mask[i] = 0; this.mat[i] = 0; }
           }
         }
       }
 
-      // Materials from depth + 2D mottling (after mask settled)
+      // Materials
       for (let x = 0; x < W; x++) {
         const top = this.surfaceY(x);
         for (let y = 0; y < H; y++) {
           if (!this.solid(x, y)) { this.mat[this.idx(x, y)] = 0; continue; }
-          if (this.mat[this.idx(x, y)] === 3) continue; // keep coral bumps
+          if (this.mat[this.idx(x, y)] === 3) continue;
           const depth = y - top;
           const strata = fbm2(x * 0.008 + sx, y * 0.035 + sy);
           let m = 1;
           if (depth > 28 && strata > 0.6) m = 2;
           if (depth > 55 && strata > 0.74) m = 2;
           if (depth < 5 && strata > 0.9) m = 4;
+          // Underwater dirt slightly rockier
+          if (y >= this.waterY && m === 1 && strata > 0.5) m = 2;
           this.mat[this.idx(x, y)] = m;
         }
       }
@@ -568,6 +607,12 @@
         if (fbm2(x * 0.15, y * 0.15) > 0.78 && m === 1) {
           r = Math.min(255, r + 12); g = Math.min(255, g + 8);
         }
+        // Underwater dirt — cool tint (water overlays on top too)
+        if (y >= (this.waterY || H - 36)) {
+          r = (r * 0.55 + 30) | 0;
+          g = (g * 0.65 + 55) | 0;
+          b = (b * 0.55 + 90) | 0;
+        }
         d[i] = r; d[i + 1] = g; d[i + 2] = b; d[i + 3] = 255;
       }
       ctx.putImageData(img, 0, 0);
@@ -623,6 +668,21 @@
           const top = tops[x];
           if (top >= H - 1) continue;
           g.fillRect(x, Math.max(0, top - 22), 4, 22);
+        }
+      }
+      // Front water band — dirt fills to canvas bottom; this is the water line (not a blank strip)
+      const o = this.waterOverlay;
+      if (o) {
+        o.clear();
+        const wy = this.waterY || H - 36;
+        o.fillStyle(0x0a3a58, 0.32);
+        o.fillRect(0, wy, W, H - wy);
+        o.fillStyle(0x7ecfff, 0.22);
+        o.fillRect(0, wy, W, 3);
+        const ripple = Math.sin(t * 2.4) * 2;
+        o.lineStyle(1, 0xc8f0ff, 0.4);
+        for (let x = 0; x < W; x += 18) {
+          o.lineBetween(x, wy + ripple + Math.sin(x * 0.08 + t * 3) * 1.5, x + 12, wy + ripple);
         }
       }
     }
@@ -1050,7 +1110,7 @@
       for (let i = 0; i < H; i++) {
         if (this.feetOnGround(c)) break;
         c.y += 1;
-        if (c.y > H - 20) { c.alive = false; c.hp = 0; break; }
+        if (c.y > (this.waterY || H - 36)) { c.alive = false; c.hp = 0; break; }
       }
     }
     feetOnGround(c) {
@@ -1082,7 +1142,7 @@
           }
           c.vy = 0; c.vx *= 0.55;
         }
-        if (c.y > H - 24) { c.alive = false; c.hp = 0; this.burst(c.x, c.y, 0x4da3ff, 14); }
+        if (c.y > (this.waterY || H - 36)) { c.alive = false; c.hp = 0; this.burst(c.x, c.y, 0x4da3ff, 14); }
         if (Math.abs(c.vx) > 0.05 || Math.abs(c.vy) > 0.05) moving = true;
         this.syncCuke(c);
       }
