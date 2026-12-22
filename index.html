@@ -38,6 +38,7 @@
     #wrap {
       display: grid;
       grid-template-rows: auto minmax(0, 1fr) auto;
+      grid-template-columns: minmax(0, 1fr);
       height: 100%;
       height: 100dvh;
       gap: clamp(4px, 1vmin, 8px);
@@ -178,7 +179,8 @@
     }
     .hint-mobile { text-align: center; color: var(--muted); font-size: clamp(10px, 2.4vmin, 12px); max-width: 16ch; }
     @media (max-width: 420px) {
-      :root { --ctl: clamp(38px, 14vw, 48px); --fire: clamp(68px, 22vw, 88px); }
+      /* two 3-wide pads + fire must fit, or the walk-right button falls off screen */
+      :root { --ctl: clamp(32px, 10.6vw, 48px); --fire: clamp(64px, 20vw, 88px); }
       .hint-mobile { display: none; }
       header .meta { display: none; }
     }
@@ -368,8 +370,8 @@
         <button type="button" class="ctl spacer" tabindex="-1"></button>
         <button type="button" class="ctl spacer" tabindex="-1"></button>
         <button type="button" class="ctl" id="weaponCycle" aria-label="Next weapon" title="Next weapon">⚔</button>
-        <button type="button" class="ctl" aria-label="Nudge left" data-nudge="-1">⟲</button>
-        <button type="button" class="ctl" aria-label="Nudge right" data-nudge="1">⟳</button>
+        <button type="button" class="ctl" aria-label="Walk left" title="Walk left" data-walk="-1">⇦</button>
+        <button type="button" class="ctl" aria-label="Walk right" title="Walk right" data-walk="1">⇨</button>
         <button type="button" class="ctl spacer" tabindex="-1"></button>
         <button type="button" class="ctl" id="resetPad" aria-label="New map">↻</button>
         <button type="button" class="ctl spacer" tabindex="-1"></button>

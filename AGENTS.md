@@ -59,6 +59,7 @@ Must be served over HTTP (module-free, but relative `assets/` need a server).
 
 - **Terrain:** `Uint8Array` mask + parallel `mat`; `paintTerrain()` uploads a canvas texture each carve. Generator and painter live in `terrain.js` (see below).
 - **Sim:** custom gravity / current / circle carve; turn phases `aim → flight → settle → aim`.
+- **Walking:** `walk()` / `stepCuke()` move 1px at a time, climb up to `MAX_CLIMB` px, hug descents, fall off ledges. Only when `grounded()`; no firing mid-fall. Guests send `{kind:'walk'}` and the host applies it.
 - **Cukes:** 4 per team, WA-scale sprites (`CUKE_SCALE=0.30` → ~17px; collision `BODY_R=9` like WA ~9×16). Face aim via `flipX`. Turn order R0→B0→R1→B1…
 - **Projectile:** weapon sprites + trail Graphics. Lifetime cap; always `clearProjectile()` before nulling.
 - **Zoom/pan:** Neo Geo discrete steps; cinematic wide on fire / punch-in on boom.
@@ -67,39 +68,44 @@ Must be served over HTTP (module-free, but relative `assets/` need a server).
 
 ## Terrain generation (`terrain.js`)
 
-Pure, seeded, DOM-free module (`GameyTerrain.generate / paint`), so host and guest build the same map and Node can run it. `game.js` only calls it and places flora. There is no sky: everything above the dirt is water column.
+Pure, seeded, DOM-free module (`GameyTerrain.generate / paint`), so host and guest build the same map and Node can run it. There is no sky: everything above the dirt is water column.
 
-**Buffers:** `mask` (collision) · `mat` (`1` sand, `2` rock, `3` coral, `4` shell, `5` wood) · `back` (cave wall behind air) · `deco` (sail, ribs, rigging, rails — no collision) · `tone` (wood detail).
+**Buffers:** `mask` (collision) · `mat` (`1` sand, `2` rock, `3` coral, `4` shell, `5` wood, `6` metal, `7` bone, `8` marble) · `back` (cave wall behind air) · `deco` (sails, ribs, rigging — no collision) · `tone` (set-piece detail) · `inlay` (buried finds) · `lump` (buried rock masses).
+
+**Variety:** one biome (`reef`, `lagoon`, `abyss`, `kelp`: colours, water, relief) · one set piece (`galleon`, `submarine`, `whale`, `ruins`) · three landforms from `grotto`, `arch`, `wave`, `stack`, `mesa`, `vents`, `bridge`.
 
 ### Pipeline (order matters)
 
-1. **Seabed** — 1D irregular hills: uneven gaps, cosine-interpolated, coherent fBm crust.
-2. **Four slots** — `wreck`, `grotto`, `arch`, plus `wave` or `stack`, shuffled. Grotto takes an inner slot; its mouth faces away from the wreck. Footing is levelled to an incline, not flattened.
-3. **Landforms** — hand-drawn polygons in local coords, roughened per seed; plus loose boulders and one burrow into the steepest free hillside.
-4. **Domain-warped rasterise** — this is what turns polygons into rock. Subtractive polygons set `back`.
-5. **Entrance** — always dig a corridor out of the grotto mouth and up to open water.
-6. **Cleanup** — despeckle, then drop every solid region not joined to the seabed.
-7. **Coral + shell beds** — measured from a surface snapshot.
-8. **Wreck** — rasterised without warp: listing hull, bow buried, snapped mast, stove-in deck with ribs.
-9. **Paint** — distance-to-open-water field: lit crust, outline, topsoil band, stone cells, cave wall shading.
+1. **Seabed** — 1D irregular hills, scaled by biome relief.
+2. **Layout** — four slots in random order with uneven gaps; a grotto takes an inner slot, mouth facing away from the set piece.
+3. **Landforms** — hand-drawn polygons, roughened per seed; bridge digs a lopsided trench; boulders and one burrow.
+4. **Domain-warped rasterise** — turns polygons into rock. Subtractive polygons set `back`, except in the grotto doorway.
+5. **Entrances** — dig from grotto and burrow mouths; if still buried, ramp outward and up (never a straight shaft).
+6. **Cleanup** — despeckle, drop solid regions not joined to the seabed.
+7. **Coral + shell beds**, then the **set piece** (rasterised without warp).
+8. **Buried** — rock masses and 6–8 finds, only well below the surface.
+9. **Reach check** — `generate()` re-rolls (deterministically, up to 5×) if under 60% of cave space fits a cuke from open water.
+10. **Paint** — distance-to-open-water field: lit crust, outline, topsoil, stone cells, finds, cave wall.
 
 ### Failure shapes already burned once (don't reintroduce)
 
-| Bad look | Cause |
+| Bad look / bug | Cause |
 |----------|--------|
-| Grain/fuzz everywhere, "tuning does nothing" | `sin()` hash used as noise without interpolation (white noise) |
+| Grain/fuzz everywhere, "tuning does nothing" | `sin()` hash used as noise without interpolation |
 | Thin towers/stalks | Stamping beds while re-reading the surface you just raised |
-| Cave wall hanging in open water | Cavern with two mouths frees the roof, and the floater cull deletes it |
-| Cave you can't get into | Neighbouring hills bury the mouth |
-| Oval or sausage caves | Ellipse/disc stamps buried in a solid slab, with no mouth or back wall |
-| Unreadable wreck | Built from per-column fills instead of a drawn silhouette |
-| Sine-tooth hills | Alternating peak/trough on even gaps |
+| Cave reads as a dark sealed oval | Shallow mouth with back wall painted right up to the edge |
+| Ruler-straight slit through rock | Vertical shaft dug to open a cave |
+| Oval window under a bridge | Smooth symmetric trench and span |
+| Buried finds look like stickers | Too many, evenly spaced, full-colour |
+| Cave wall hanging in open water | Two-mouth cavern frees the roof; floater cull deletes it |
+| Cuke can't walk from spawn | Body left overlapping the slope after the drop |
 
 ### QA checklist for gen tweaks
 
-- `node tools/check-terrain.js 200` — cave access, spawn spots, bottom air.
+- `node tools/check-terrain.js 200` — sealed caves, spawn spots, bottom air, variety counts.
 - Render several seeds and **look at them** (in-game canvas dump after `resetMatch(seed)`).
-- Blast the wreck and a cave; confirm walls and sails clear with the crater.
+- Blast the set piece and a cave; confirm walls and sails clear with the crater.
+- Walk every cuke both ways; none may end overlapping terrain.
 
 ## Hard pitfalls (do not reintroduce)
 

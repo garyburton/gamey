@@ -8,6 +8,8 @@
   const CUKE_SCALE = 0.30; // sheet 48×56 → ~17px tall (~3.1% of 540; ~4.7% at ZOOM_PLAY 1.5)
   const TURN_TIME = 30;
   const AIM_SPEED = 0.045;
+  const WALK_SPEED = 0.7; // px per frame
+  const MAX_CLIMB = 3;    // px up per px forward (about 70°)
   // Neo Geo–style discrete scale steps (chunky pixel zoom, not smooth float)
   const ZOOM_STEPS = [1, 1.25, 1.5, 1.75, 2, 2.5, 3];
   const ZOOM_MIN = ZOOM_STEPS[0];
@@ -55,6 +57,7 @@
   let sceneRef = null;
   const keys = Object.create(null);
   const aimHold = { up: false, down: false, left: false, right: false };
+  const walkHold = { '-1': false, 1: false };
   const pointers = new Map();
   let pinchStart = null;
   let aimingPointer = null;
@@ -262,7 +265,7 @@
         for (let i = 0; i < clump; i++) {
           const x = cx + ((noise1(c * 10 + i) - 0.5) * 28) | 0;
           if (x < 12 || x >= W - 12) continue;
-          if (this.onWreck(x)) continue;
+          if (this.onSetPiece(x)) continue;
           const y = this.surfaceY(x);
           if (this.mat[this.idx(x, y)] === GameyTerrain.MAT.ROCK) continue;
           this.flora.push({
@@ -281,7 +284,7 @@
         const y = this.surfaceY(x);
         if (this.mat[this.idx(x, Math.min(H - 1, y))] !== 3
           && this.mat[this.idx(x, Math.min(H - 1, y + 1))] !== 3) continue;
-        if (this.onWreck(x)) continue;
+        if (this.onSetPiece(x)) continue;
         const n = noise1(x * 0.15 + seed);
         if (n > 0.55) {
           this.flora.push({
@@ -303,7 +306,7 @@
       // Sparse shells on flats / shell beds
       for (let x = 30; x < W - 30; x += 16) {
         if (noise1(x * 0.11 + seed) < 0.42) continue;
-        if (this.onWreck(x)) continue;
+        if (this.onSetPiece(x)) continue;
         const y = this.surfaceY(x);
         const left = this.surfaceY(x - 8), right = this.surfaceY(x + 8);
         const onShell = this.mat[this.idx(x, Math.min(H - 1, y))] === 4
@@ -333,9 +336,9 @@
       });
     }
 
-    onWreck(x) {
-      const w = this.terrain?.wreck;
-      return !!w && Math.abs(x - w.x) < 110;
+    onSetPiece(x) {
+      const p = this.terrain?.piece;
+      return !!p && Math.abs(x - p.x) < p.half;
     }
 
     paintTerrain() {
@@ -368,9 +371,8 @@
         const y0 = (H * band / 8) | 0;
         const y1 = (H * (band + 1) / 8) | 0;
         const t = band / 7;
-        const col = Phaser.Display.Color.GetColor(
-          (42 + t * 50) | 0, (105 + t * 60) | 0, (150 + t * 45) | 0
-        );
+        const [c0, c1] = this.terrain?.theme.water || [[42, 105, 150], [92, 165, 195]];
+        const col = Phaser.Display.Color.GetColor(...c0.map((v, k) => (v + (c1[k] - v) * t) | 0));
         g.fillStyle(col, 1);
         g.fillRect(0, y0, W, y1 - y0 + 1);
       }
@@ -580,7 +582,7 @@
       const step = Math.max(1, (removed.length / max) | 0);
       for (let i = 0; i < removed.length; i += step) {
         const cell = removed[i];
-        const [cr, cg, cb] = GameyTerrain.color(cell.m);
+        const [cr, cg, cb] = GameyTerrain.color(cell.m, this.terrain.theme);
         const ang = Math.atan2(cell.y - cy, cell.x - cx) + (Math.random() - 0.5) * 0.8;
         const spd = 1.2 + Math.random() * 3.5;
         this.debris.push({
@@ -816,6 +818,8 @@
         c.y += 1;
         if (c.y > (this.waterY || H - 14)) { c.alive = false; c.hp = 0; break; }
       }
+      // on a slope the feet test can leave the body overlapping — lift clear
+      while (c.y > BODY_R && this.collides(c, c.x, c.y)) c.y -= 1;
     }
     feetOnGround(c) {
       for (let dx = -4; dx <= 4; dx++) if (this.solid(c.x + dx, c.y + BODY_R + 1)) return true;
@@ -1006,6 +1010,7 @@
 
     startCharge() {
       if (this.phase !== 'aim' || !this.cukes[this.active]?.alive) return;
+      if (!this.grounded(this.cukes[this.active])) return; // no firing mid-fall
       if ((this.turnReveal || 0) > 0) return;
       if (!this.ownsActiveInput()) {
         if (window.GameyNet?.isGuest()) {
@@ -1189,19 +1194,61 @@
       this.aim = Math.atan2(wy - c.y, wx - c.x);
     }
 
-    nudge(dir) {
-      if (this.phase !== 'aim' || !this.cukes[this.active]?.alive) return;
-      if (!this.ownsActiveInput()) {
-        if (window.GameyNet?.isGuest()) GameyNet.sendInput({ kind: 'nudge', dir });
-        return;
+    grounded(c) { return this.collides(c, c.x, c.y + 3); }
+
+    /** One pixel along the ground: climb slopes and steps, hug the way down, fall off ledges. */
+    stepCuke(c, dir) {
+      if (!this.grounded(c)) return false;
+      const nx = c.x + dir;
+      if (nx < BODY_R || nx > W - BODY_R) return false;
+      for (let up = 0; up <= MAX_CLIMB; up++) {
+        if (this.collides(c, nx, c.y - up)) continue;
+        let y = c.y - up;
+        for (let down = 0; down < up + MAX_CLIMB && !this.collides(c, nx, y + 1); down++) y++;
+        c.x = nx; c.y = y; c.vx = 0; c.vy = 0;
+        return true;
       }
+      return false; // too steep
+    }
+
+    walk(dir, dist) {
       const c = this.cukes[this.active];
-      const nx = c.x + dir * 6;
-      if (!this.collides(c, nx, c.y)) {
-        c.x = nx; this.syncCuke(c);
-        this.camFx.x = c.x; this.camFx.y = c.y;
-        this.cameras.main.centerOn(c.x, c.y); this.clampCam();
+      if (!c?.alive || this.charging || !dir) return;
+      if (Math.cos(this.aim) * dir < 0) this.aim = Math.PI - this.aim; // face the way we walk
+      this.facing = dir;
+      c.walkAcc = (c.walkAcc || 0) + dist;
+      while (c.walkAcc >= 1) {
+        c.walkAcc -= 1;
+        if (!this.stepCuke(c, dir)) { c.walkAcc = 0; break; }
       }
+      this.syncCuke(c);
+    }
+
+    walkDir() {
+      return (keys['arrowright'] || walkHold[1] ? 1 : 0) - (keys['arrowleft'] || walkHold[-1] ? 1 : 0);
+    }
+
+    /** Aim change this tick. A/D rotate; up/down raise or lower whichever way the cuke faces. */
+    aimStep(step) {
+      if (Math.abs(Math.cos(this.aim)) > 0.01) this.facing = Math.sign(Math.cos(this.aim));
+      let d = 0;
+      if (keys['a'] || aimHold.left) d -= step;
+      if (keys['d'] || aimHold.right) d += step;
+      const raise = (keys['w'] || keys['arrowup'] || aimHold.up ? 1 : 0)
+        - (keys['s'] || keys['arrowdown'] || aimHold.down ? 1 : 0);
+      if (!raise) return d;
+      const f = this.facing || 1;
+      let next = this.aim + d - raise * step * f;
+      if (Math.cos(next) * f < 0) next = Math.sin(next) < 0 ? -Math.PI / 2 : Math.PI / 2; // stop at vertical
+      return next - this.aim;
+    }
+
+    followWalker() {
+      const c = this.cukes[this.active];
+      if (!c) return;
+      const cam = this.cameras.main;
+      cam.centerOn(Phaser.Math.Linear(cam.midPoint.x, c.x, 0.1), Phaser.Math.Linear(cam.midPoint.y, c.y, 0.1));
+      this.clampCam();
     }
 
     resetMatch(seed) {
@@ -1268,15 +1315,13 @@
           break;
         case 'chargeEnd':
           // Guest sends charged power — host must accept even if chargeStart was missed
+          if (!this.grounded(c)) break;
           if (typeof msg.power === 'number') this.power = msg.power;
           this.charging = true;
           this.fire();
           break;
-        case 'nudge':
-          {
-            const nx = c.x + (msg.dir | 0) * 6;
-            if (!this.collides(c, nx, c.y)) { c.x = nx; this.syncCuke(c); }
-          }
+        case 'walk':
+          this.walk(Math.sign(msg.dir), Phaser.Math.Clamp(+msg.d || 0, 0, 3));
           break;
         case 'weapon':
           this.weaponIndex = ((msg.index | 0) % WEAPONS.length + WEAPONS.length) % WEAPONS.length;
@@ -1376,14 +1421,15 @@
       if (window.GameyNet?.isGuest()) {
         try {
           if (this.phase === 'aim' && this.ownsActiveInput() && (this.turnReveal || 0) <= 0) {
-            let d = 0;
-            if (keys['a'] || keys['arrowleft'] || aimHold.left) d -= AIM_SPEED * dtScale;
-            if (keys['d'] || keys['arrowright'] || aimHold.right) d += AIM_SPEED * dtScale;
-            if (keys['w'] || keys['arrowup'] || aimHold.up) d -= AIM_SPEED * dtScale;
-            if (keys['s'] || keys['arrowdown'] || aimHold.down) d += AIM_SPEED * dtScale;
+            const d = this.aimStep(AIM_SPEED * dtScale);
             if (d) {
               this.aim += d;
               GameyNet.sendInput({ kind: 'aimDelta', d });
+            }
+            const dir = this.walkDir();
+            if (dir && !this.localCharge) {
+              GameyNet.sendInput({ kind: 'walk', dir, d: WALK_SPEED * dtScale });
+              this.followWalker();
             }
             if (this.localCharge) {
               this.localPower = Math.min(MAX_POWER, (this.localPower || 0) + 0.18 * dtScale);
@@ -1420,10 +1466,12 @@
           this.camFx.zoom = 1; this.camFx.follow = 0.18;
           if (this.turnReveal <= 0) this.focusCuke(true);
         } else if (this.ownsActiveInput()) {
-          if (keys['a'] || keys['arrowleft'] || aimHold.left) this.aim -= AIM_SPEED * dtScale;
-          if (keys['d'] || keys['arrowright'] || aimHold.right) this.aim += AIM_SPEED * dtScale;
-          if (keys['w'] || keys['arrowup'] || aimHold.up) this.aim -= AIM_SPEED * dtScale;
-          if (keys['s'] || keys['arrowdown'] || aimHold.down) this.aim += AIM_SPEED * dtScale;
+          this.aim += this.aimStep(AIM_SPEED * dtScale);
+          const dir = this.walkDir();
+          if (dir && !this.charging) {
+            this.walk(dir, WALK_SPEED * dtScale);
+            this.followWalker();
+          }
         }
         // Host must build power for remote guest charges too (ownsActiveInput is false then)
         if (this.charging && (this.turnReveal || 0) <= 0) {
@@ -1438,6 +1486,8 @@
         this.setTurnUI();
         if (this.turnLeft <= 0) this.nextTurn();
         this.applyGravity(dtScale * 0.45);
+        // walked (or fell) to their doom: don't leave the turn hanging
+        if (this.phase === 'aim' && this.cukes[this.active] && !this.cukes[this.active].alive) this.nextTurn();
       } else if (this.phase === 'flight') {
         this.updateProjectile(dtScale);
       } else if (this.phase === 'settle') {
@@ -1647,6 +1697,7 @@
 
   window.addEventListener('keydown', (e) => {
     const k = e.key.toLowerCase();
+    if (k.startsWith('arrow') && e.target.tagName !== 'INPUT') e.preventDefault();
     keys[k] = true;
     if (e.code === 'Space') { e.preventDefault(); keys[' '] = true; withScene(s => s.startCharge()); }
     if (e.code === 'KeyQ' || e.code === 'Tab') { e.preventDefault(); withScene(s => s.cycleWeapon(1)); }
@@ -1814,11 +1865,14 @@
     const dir = btn.getAttribute('data-aim');
     bindHold(btn, () => { aimHold[dir] = true; }, () => { aimHold[dir] = false; });
   });
-  document.querySelectorAll('[data-nudge]').forEach((btn) => {
-    btn.addEventListener('pointerdown', (e) => {
-      e.preventDefault();
-      withScene(s => s.nudge(Number(btn.getAttribute('data-nudge'))));
-    });
+  document.querySelectorAll('[data-walk]').forEach((btn) => {
+    const dir = btn.getAttribute('data-walk');
+    bindHold(btn, () => { walkHold[dir] = true; }, () => { walkHold[dir] = false; });
+  });
+  // never leave a key "held" (and a cuke walking off a cliff) after tabbing away
+  window.addEventListener('blur', () => {
+    for (const k in keys) keys[k] = false;
+    walkHold[1] = walkHold[-1] = false;
   });
   document.getElementById('resetBtn').addEventListener('click', () => {
     if (window.GameyNet) GameyNet.reopenLobby();

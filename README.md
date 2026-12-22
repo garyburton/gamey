@@ -20,7 +20,9 @@ python3 -m http.server 8080
 
 **In match**
 - Tap / mouse aim · hold Fire / Space to charge · release to shoot
-- D-pad / `A``D``W``S` aim · nudge · `Q` / ⚔ cycle weapons
+- Walk: `←` `→` or ⇦ ⇨ (hold) — climbs slopes, falls off ledges
+- Aim: `↑` `↓` / `W` `S` raise and lower · `A` `D` / ◀ ▶ rotate · tap to aim
+- `Q` / ⚔ cycle weapons
 - Pinch / scroll / `+``-` zoom · New map returns to lobby
 
 ## Stack
