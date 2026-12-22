@@ -1,6 +1,6 @@
 # Gamey
 
-Bioluminescent **sea cucumber** artillery in the browser (Worms-style). Underwater currents, destructible seabed, hot-seat 2 players. Built with **Phaser 4**.
+Bioluminescent **sea cucumber** artillery in the browser (Worms-style). Underwater currents, destructible seabed, **4v4** teams with naming. Online via PeerJS room codes, or local hot-seat. Built with **Phaser 4**.
 
 ## Play
 
@@ -13,22 +13,27 @@ python3 -m http.server 8080
 # http://127.0.0.1:8080
 ```
 
-**Controls**
+**Lobby**
+- **Host room** — share the short code · friend **Join room**
+- Name your team + each of 4 cukes · Ready (both) → match
+- Or **Local hot-seat** — name both teams, Start
+
+**In match**
 - Tap / mouse aim · hold Fire / Space to charge · release to shoot
-- D-pad / `A``D``W``S` aim · nudge buttons · `R` new map
-- Pinch / scroll / `+``-` zoom · `0` or ⊡ recenter on active cucumber
+- D-pad / `A``D``W``S` aim · nudge · `Q` / ⚔ cycle weapons
+- Pinch / scroll / `+``-` zoom · New map returns to lobby
 
 ## Stack
 
-- Phaser 4.3 (Canvas renderer, camera, particles, sprite-sheet anims)
-- Pixel cucumber + torpedo sheets in `assets/`
-- Custom bitmask terrain + ballistics (Matter/Arcade don’t give Worms-style diggable dirt)
+- Phaser 4.3 (Canvas) + PeerJS 1.5
+- Pixel cucumber + weapon sheets in `assets/`
+- Custom bitmask terrain + ballistics
 
 ## Status
 
-Underwater look pass: material terrain (sand/rock/coral/shell beds), swaying seaweed + anemones/shells, shaded voxel debris on digs. Weapons: Torpedo / Depth Charge / Sticky Tubules. PeerJS online later.
+4v4 lobby + PeerJS host-authority online. Underwater look: material seabed, swaying flora, voxel debris. Weapons: Torpedo / Depth Charge / Sticky Tubules.
 
-Agents working on this repo: see **[AGENTS.md](./AGENTS.md)** (architecture, pitfalls, verify steps).
+Agents: **[AGENTS.md](./AGENTS.md)**
 
 ## Repo
 

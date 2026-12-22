@@ -4,7 +4,7 @@ Guidance for any coding agent working on **Gamey**.
 
 ## What this is
 
-Browser Worms-style turn-based artillery with **bioluminescent sea cucumbers**, underwater **current** (not wind), destructible seabed. Hot-seat 2P for now; online (PeerJS) is planned.
+Browser Worms-style turn-based artillery with **bioluminescent sea cucumbers**, underwater **current** (not wind), destructible seabed. **4v4** teams (name the team + each cuke). Online via **PeerJS** (host/join room code); local hot-seat also available.
 
 - **Name:** keep `gamey` (generic on purpose)
 - **Live:** https://gamey-garyburtons-projects.vercel.app/  
@@ -19,16 +19,18 @@ Browser Worms-style turn-based artillery with **bioluminescent sea cucumbers**, 
 | Engine | **Phaser 4.3** (CDN) | Camera, sprites/anims, particles; LLM-friendly API |
 | Renderer | **`Phaser.CANVAS`** | Crisp pixels; reliable `canvas.toDataURL` QA dumps |
 | Terrain / ballistics | **Custom bitmask** in `game.js` | Matter/Arcade ≠ diggable pixel dirt |
-| UI chrome | HTML/CSS overlay | Mobile dock, zoom HUD outside the canvas |
-| Assets | PNG spritesheets in `assets/` | Cucumbers + torpedo |
+| UI chrome | HTML/CSS overlay | Lobby, mobile dock, zoom HUD outside the canvas |
+| Online | **PeerJS 1.5** (CDN) | Cloud broker for room codes; game state P2P host-authority |
+| Assets | PNG spritesheets in `assets/` | Cucumbers + weapons |
 
 No bundler. Static files only.
 
 ## Layout
 
 ```
-index.html      # shell, mobile controls, Phaser CDN, loads game.js
-game.js         # all game logic (scene, terrain, ballistics, input bridge)
+index.html      # shell, lobby, mobile controls, Phaser + PeerJS CDN
+net.js          # PeerJS lobby, roster sync, host/guest messaging
+game.js         # scene, terrain, ballistics, 4v4, net hooks
 assets/
   cuke-red.png  # 4×48×56 spritesheet: idle, bob, blink, charge
   cuke-blue.png
@@ -55,10 +57,11 @@ Must be served over HTTP (module-free, but relative `assets/` need a server).
 
 - **Terrain:** `Uint8Array` mask + `paintTerrain()` uploads a canvas texture each carve.
 - **Sim:** custom gravity / current / circle carve; turn phases `aim → flight → settle → aim`.
-- **Cukes:** Phaser sprites + anims `red-idle` / `red-charge` (and blue). Face aim via `flipX`.
-- **Projectile:** torpedo sprite; trail drawn in Graphics. Lifetime cap; always `clearProjectile()` before nulling.
-- **Zoom/pan:** Neo Geo–style **discrete** zoom steps (`×1`…`×3`); tap aim / drag pan / pinch+wheel/`+``−`. Cinematic cam: **zoom out on fire**, **punch-in on explode**, back to play zoom next turn.
-- **Debug hooks** (for agents / tests): `window.__gamey`, `__cukes()`, `__explode(x,y)`, `__phase()`.
+- **Cukes:** 4 per team, Worms-scale sprites (`0.55×`). Face aim via `flipX`. Turn order R0→B0→R1→B1…
+- **Projectile:** weapon sprites + trail Graphics. Lifetime cap; always `clearProjectile()` before nulling.
+- **Zoom/pan:** Neo Geo discrete steps; cinematic wide on fire / punch-in on boom.
+- **Net:** Host simulates; guest sends `input` / receives `snap`+`carve`. Host=team 0, guest=team 1.
+- **Debug hooks:** `window.__gamey`, `__cukes()`, `__explode(x,y)`, `__phase()`, `GameyNet`.
 
 ## Hard pitfalls (do not reintroduce)
 

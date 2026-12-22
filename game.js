@@ -162,20 +162,25 @@
       this.hudGfx = this.add.graphics().setDepth(30);
 
       this.input.addPointer(2);
-      try {
-        this.resetMatch();
-      } catch (e) {
-        console.error('Gamey boot failed', e);
-        window.__bootErr = String(e && e.stack || e);
-        throw e;
-      }
+      this.match = null;
+      this.cukes = [];
+      this.phase = 'lobby';
 
       // expose debug hooks
       window.__gamey = this;
-      window.__cukes = () => this.cukes.map(c => ({ x: c.x, y: c.y, hp: c.hp, alive: c.alive }));
+      window.__cukes = () => this.cukes.map(c => ({ x: c.x, y: c.y, hp: c.hp, alive: c.alive, name: c.name, team: c.team }));
       window.__explode = (x, y) => this.explode(x, y);
       window.__phase = () => this.phase;
       window.__weapon = () => WEAPONS[this.weaponIndex].id;
+
+      if (window.GameyNet) {
+        GameyNet.setHandlers({
+          onMatchStart: (cfg) => this.startMatch(cfg),
+          onRemoteInput: (msg) => this.applyRemoteInput(msg),
+          onRemoteCarve: (msg) => this.applyRemoteCarve(msg),
+          onRemoteSnap: (msg) => this.applyRemoteSnap(msg),
+        });
+      }
     }
 
     weapon() { return WEAPONS[this.weaponIndex]; }
@@ -191,6 +196,15 @@
 
     cycleWeapon(dir = 1) {
       if (this.phase !== 'aim') return;
+      if (!this.ownsActiveInput()) {
+        if (window.GameyNet?.isGuest()) {
+          const next = (this.weaponIndex + dir + WEAPONS.length) % WEAPONS.length;
+          GameyNet.sendInput({ kind: 'weapon', index: next });
+          this.weaponIndex = next;
+          this.refreshWeaponUI();
+        }
+        return;
+      }
       this.weaponIndex = (this.weaponIndex + dir + WEAPONS.length) % WEAPONS.length;
       this.refreshWeaponUI();
     }
@@ -264,19 +278,15 @@
           heights[x] = heights[x - 1];
         }
       }
-      // Soften spawn neighbourhoods so cukes can stand — same materials/look, no flat shelves
-      for (const sx of [140, W - 140]) {
+      // Soften both team spawn bands (4 cukes each side)
+      for (const band of [[90, 200], [W - 200, W - 90]]) {
+        const [lo, hi] = band;
         let avg = 0, n = 0;
-        for (let dx = -48; dx <= 48; dx++) {
-          avg += heights[Phaser.Math.Clamp(sx + dx, 0, W - 1)]; n++;
-        }
-        avg = (avg / n) | 0;
-        avg = Math.max(150, Math.min(H - 130, avg));
-        for (let dx = -48; dx <= 48; dx++) {
-          const x = sx + dx;
-          if (x < 0 || x >= W) continue;
-          const t = 1 - Math.abs(dx) / 48;
-          heights[x] = (Phaser.Math.Linear(heights[x], avg, t * t * 0.65)) | 0;
+        for (let x = lo; x <= hi; x++) { avg += heights[x]; n++; }
+        avg = Math.max(150, Math.min(H - 130, (avg / n) | 0));
+        for (let x = lo; x <= hi; x++) {
+          const t = 1 - Math.abs((x - (lo + hi) / 2) / ((hi - lo) / 2));
+          heights[x] = (Phaser.Math.Linear(heights[x], avg, Math.max(0, t) * 0.55)) | 0;
         }
       }
 
@@ -662,13 +672,25 @@
         try { c.point?.destroy(); } catch (_) {}
       }
       this.cukes = [];
-      const specs = [
-        { x: 140, team: 0, name: 'Red', sheet: 'cuke-red', idle: 'red-idle', charge: 'red-charge', glow: 0x7dffd2 },
-        { x: W - 140, team: 1, name: 'Blue', sheet: 'cuke-blue', idle: 'blue-idle', charge: 'blue-charge', glow: 0xfff27a },
+      const rosters = this.match?.rosters || {
+        0: { teamName: 'Red Reef', names: ['Spike', 'Coral', 'Glow', 'Tide'] },
+        1: { teamName: 'Blue Abyss', names: ['Ink', 'Surge', 'Pearl', 'Rift'] },
+      };
+      const slots = [
+        ...[100, 128, 156, 184].map((x, i) => ({
+          x, team: 0, name: rosters[0].names[i] || `Red${i + 1}`,
+          sheet: 'cuke-red', idle: 'red-idle', charge: 'red-charge', glow: 0x7dffd2,
+        })),
+        ...[W - 100, W - 128, W - 156, W - 184].map((x, i) => ({
+          x, team: 1, name: rosters[1].names[i] || `Blue${i + 1}`,
+          sheet: 'cuke-blue', idle: 'blue-idle', charge: 'blue-charge', glow: 0xfff27a,
+        })),
       ];
-      for (const s of specs) {
+      // Interleave turn order: R0 B0 R1 B1 …
+      const order = [];
+      for (let i = 0; i < 4; i++) { order.push(slots[i]); order.push(slots[4 + i]); }
+      for (const s of order) {
         const sy = this.surfaceY(s.x) - BODY_R - 1;
-        // Worms-scale: sheet is 48×56 — keep units small on the landscape
         const sprite = this.add.sprite(s.x, sy, s.sheet, 0).setDepth(10).setScale(0.55);
         sprite.play(s.idle);
         const cuke = {
@@ -681,7 +703,7 @@
         this.cukes.push(cuke);
       }
       this.active = 0;
-      this.aim = -0.55;
+      this.aim = this.cukes[0].team === 0 ? -0.55 : Math.PI + 0.55;
       this.focusCuke(true);
     }
 
@@ -767,8 +789,16 @@
     setTurnUI() {
       const c = this.cukes[this.active];
       if (!c || !c.alive) return;
+      const teamName = this.match?.rosters?.[c.team]?.teamName || (c.team === 0 ? 'Red' : 'Blue');
       ui.turnPill.className = 'pill ' + (c.team === 0 ? 'team-red' : 'team-blue');
-      ui.turnPill.innerHTML = `Turn: <strong>${c.name}</strong> · ${Math.ceil(this.turnLeft)}s`;
+      ui.turnPill.innerHTML = `Turn: <strong>${c.name}</strong> <span style="opacity:.7">(${teamName})</span> · ${Math.ceil(this.turnLeft)}s`;
+    }
+
+    ownsActiveInput() {
+      const c = this.cukes[this.active];
+      if (!c) return false;
+      if (!window.GameyNet || GameyNet.isLocal()) return true;
+      return GameyNet.canControlTeam(c.team);
     }
 
     clampCam() {
@@ -842,13 +872,18 @@
     }
 
     nextTurn() {
-      const alive = this.cukes.filter(c => c.alive);
-      if (alive.length <= 1) {
+      const redAlive = this.cukes.some(c => c.alive && c.team === 0);
+      const blueAlive = this.cukes.some(c => c.alive && c.team === 1);
+      if (!redAlive || !blueAlive) {
         this.phase = 'over';
-        const winner = alive[0];
+        const winTeam = redAlive ? 0 : blueAlive ? 1 : -1;
+        const tname = winTeam >= 0
+          ? (this.match?.rosters?.[winTeam]?.teamName || (winTeam === 0 ? 'Red' : 'Blue'))
+          : null;
         ui.banner.style.display = 'grid';
-        ui.banner.textContent = winner ? `${winner.name} wins!` : 'Draw';
-        ui.banner.style.color = winner ? (winner.team === 0 ? 'var(--red)' : 'var(--blue)') : '#fff';
+        ui.banner.textContent = tname ? `${tname} wins!` : 'Draw';
+        ui.banner.style.color = winTeam === 0 ? 'var(--red)' : winTeam === 1 ? 'var(--blue)' : '#fff';
+        this.netSnap(true);
         return;
       }
       let i = this.active;
@@ -862,16 +897,26 @@
       this.phase = 'aim';
       this.focusCuke(false);
       this.setTurnUI();
+      this.netSnap(true);
     }
 
     startCharge() {
       if (this.phase !== 'aim' || !this.cukes[this.active]?.alive) return;
+      if (!this.ownsActiveInput()) {
+        if (window.GameyNet?.isGuest()) GameyNet.sendInput({ kind: 'chargeStart' });
+        return;
+      }
       if (!this.charging) { this.charging = true; this.power = 0; }
       this.setCukeAnim(this.cukes[this.active], 'charge');
       ui.firePad.classList.add('held');
     }
     endCharge() {
       ui.firePad.classList.remove('held');
+      if (!this.ownsActiveInput()) {
+        if (window.GameyNet?.isGuest()) GameyNet.sendInput({ kind: 'chargeEnd' });
+        this.charging = false;
+        return;
+      }
       if (this.charging) this.fire();
     }
 
@@ -910,11 +955,11 @@
       };
       this.power = 0; this.charging = false; ui.powerBar.style.display = 'none';
       this.phase = 'flight';
-      // Neo Geo cinema: pull out wide to watch the shot
       this.camFx.mode = 'flight';
       this.camFx.x = px; this.camFx.y = py;
       this.camFx.zoom = ZOOM_FLIGHT;
       this.camFx.follow = 0.2;
+      this.netSnap(true);
     }
 
     explode(x, y, radius = 28, damage = 45) {
@@ -938,13 +983,16 @@
       }
       this.phase = 'settle';
       this.settleTimer = 0.85;
-      // Punch zoom into the crater (Neo Geo impact beat)
       this.camFx.mode = 'impact';
       this.camFx.x = x; this.camFx.y = y;
       this.camFx.zoom = ZOOM_IMPACT;
       this.camFx.follow = 0.45;
       this.cameras.main.centerOn(x, y);
       this.clampCam();
+      if (window.GameyNet?.isHost()) {
+        GameyNet.sendCarve(x, y, radius);
+        this.netSnap(true);
+      }
     }
 
     stickProjectile(p) {
@@ -1017,12 +1065,20 @@
 
     aimAtWorld(wx, wy) {
       if (this.phase !== 'aim' || !this.cukes[this.active]?.alive) return;
+      if (!this.ownsActiveInput()) {
+        if (window.GameyNet?.isGuest()) GameyNet.sendInput({ kind: 'aimWorld', wx, wy });
+        return;
+      }
       const c = this.cukes[this.active];
       this.aim = Math.atan2(wy - c.y, wx - c.x);
     }
 
     nudge(dir) {
       if (this.phase !== 'aim' || !this.cukes[this.active]?.alive) return;
+      if (!this.ownsActiveInput()) {
+        if (window.GameyNet?.isGuest()) GameyNet.sendInput({ kind: 'nudge', dir });
+        return;
+      }
       const c = this.cukes[this.active];
       const nx = c.x + dir * 6;
       if (!this.collides(c, nx, c.y)) {
@@ -1032,9 +1088,9 @@
       }
     }
 
-    resetMatch() {
+    resetMatch(seed) {
       ui.banner.style.display = 'none';
-      this.generateTerrain();
+      this.generateTerrain(seed ?? (Math.random() * 1e9));
       this.placeCukes();
       this.newCurrent();
       this.phase = 'aim';
@@ -1046,6 +1102,129 @@
       ui.firePad.classList.remove('held');
       this.turnLeft = TURN_TIME;
       this.setTurnUI();
+      this.netSnap(true);
+    }
+
+    startMatch(cfg) {
+      this.match = cfg;
+      this.resetMatch(cfg.seed);
+      this.focusCuke(true);
+    }
+
+    netSnap(force = false) {
+      if (!window.GameyNet?.isHost()) return;
+      this._snapAcc = (this._snapAcc || 0) + 1;
+      if (!force && this._snapAcc < 5) return;
+      this._snapAcc = 0;
+      const p = this.projectile;
+      GameyNet.sendSnap({
+        phase: this.phase,
+        active: this.active,
+        aim: this.aim,
+        power: this.power,
+        current: this.current,
+        weaponIndex: this.weaponIndex,
+        turnLeft: this.turnLeft,
+        cukes: this.cukes.map(c => ({
+          x: c.x, y: c.y, vx: c.vx, vy: c.vy, hp: c.hp, alive: c.alive, team: c.team, name: c.name,
+        })),
+        projectile: p ? {
+          x: p.x, y: p.y, vx: p.vx, vy: p.vy, weaponId: p.weaponId, stuck: p.stuck,
+          fuse: p.fuse, life: p.life, radius: p.radius, damage: p.damage,
+        } : null,
+      });
+    }
+
+    applyRemoteInput(msg) {
+      if (!window.GameyNet?.isHost()) return;
+      const c = this.cukes[this.active];
+      if (!c || this.phase !== 'aim') return;
+      if (c.team !== 1) return; // guest is always team 1
+      switch (msg.kind) {
+        case 'aimWorld':
+          this.aim = Math.atan2(msg.wy - c.y, msg.wx - c.x);
+          break;
+        case 'chargeStart':
+          if (!this.charging) { this.charging = true; this.power = 0; }
+          this.setCukeAnim(c, 'charge');
+          break;
+        case 'chargeEnd':
+          if (this.charging) this.fire();
+          break;
+        case 'nudge':
+          {
+            const nx = c.x + (msg.dir | 0) * 6;
+            if (!this.collides(c, nx, c.y)) { c.x = nx; this.syncCuke(c); }
+          }
+          break;
+        case 'weapon':
+          this.weaponIndex = ((msg.index | 0) % WEAPONS.length + WEAPONS.length) % WEAPONS.length;
+          this.refreshWeaponUI();
+          break;
+        case 'aimDelta':
+          this.aim += msg.d || 0;
+          break;
+        default: break;
+      }
+    }
+
+    applyRemoteCarve(msg) {
+      if (window.GameyNet?.isHost()) return;
+      this.carveCircle(msg.x, msg.y, msg.r, true);
+      this.paintTerrain();
+    }
+
+    applyRemoteSnap(msg) {
+      if (window.GameyNet?.isHost()) return;
+      if (!this.match) return;
+      this.phase = msg.phase;
+      this.active = msg.active;
+      this.aim = msg.aim;
+      this.power = msg.power;
+      this.current = msg.current;
+      if (msg.weaponIndex != null) this.weaponIndex = msg.weaponIndex;
+      if (msg.turnLeft != null) this.turnLeft = msg.turnLeft;
+      this.refreshWeaponUI();
+      this.setTurnUI();
+      try { this.setWindUI(); } catch (_) {}
+      if (msg.cukes) {
+        for (let i = 0; i < this.cukes.length && i < msg.cukes.length; i++) {
+          const c = this.cukes[i], s = msg.cukes[i];
+          c.x = s.x; c.y = s.y; c.vx = s.vx; c.vy = s.vy; c.hp = s.hp; c.alive = s.alive;
+          this.syncCuke(c);
+        }
+      }
+      if (msg.projectile) {
+        const s = msg.projectile;
+        if (!this.projectile) {
+          const w = WEAPONS.find(w => w.id === s.weaponId) || WEAPONS[0];
+          const spr = this.add.sprite(s.x, s.y, w.sheet, 0).setDepth(16).setScale(w.scale);
+          try { spr.play(w.anim); } catch (_) {}
+          this.projectile = {
+            x: s.x, y: s.y, vx: s.vx, vy: s.vy, trail: [], life: s.life || 0,
+            stuck: !!s.stuck, fuse: s.fuse || 0, weaponId: w.id, radius: s.radius || w.radius,
+            damage: s.damage || w.damage, gravityMul: w.gravity, sticky: w.sticky,
+            trailColor: w.trail, light: null, point: null, sprite: spr,
+          };
+        } else {
+          Object.assign(this.projectile, {
+            x: s.x, y: s.y, vx: s.vx, vy: s.vy, stuck: s.stuck, fuse: s.fuse, life: s.life,
+          });
+          this.projectile.sprite?.setPosition(s.x, s.y);
+        }
+      } else if (this.projectile) {
+        this.clearProjectile();
+      }
+      if (msg.phase === 'over') {
+        const redAlive = this.cukes.some(c => c.alive && c.team === 0);
+        const blueAlive = this.cukes.some(c => c.alive && c.team === 1);
+        if (!redAlive || !blueAlive) {
+          const winTeam = redAlive ? 0 : blueAlive ? 1 : -1;
+          const tname = winTeam >= 0 ? (this.match?.rosters?.[winTeam]?.teamName || '') : null;
+          ui.banner.style.display = 'grid';
+          ui.banner.textContent = tname ? `${tname} wins!` : 'Draw';
+        }
+      }
     }
 
     update(_t, dtMs) {
@@ -1053,12 +1232,38 @@
       const dtScale = dt * 60;
       this.t += dt;
 
+      if (this.phase === 'lobby' || !this.match) {
+        this.drawWater();
+        return;
+      }
+
+      if (window.GameyNet?.isGuest()) {
+        if (this.phase === 'aim' && this.ownsActiveInput()) {
+          let d = 0;
+          if (keys['a'] || keys['arrowleft'] || aimHold.left) d -= AIM_SPEED * dtScale;
+          if (keys['d'] || keys['arrowright'] || aimHold.right) d += AIM_SPEED * dtScale;
+          if (keys['w'] || keys['arrowup'] || aimHold.up) d -= AIM_SPEED * dtScale;
+          if (keys['s'] || keys['arrowdown'] || aimHold.down) d += AIM_SPEED * dtScale;
+          if (d) {
+            this.aim += d;
+            GameyNet.sendInput({ kind: 'aimDelta', d });
+          }
+        }
+        this.drawWater();
+        this.drawFlora();
+        this.drawOverlay();
+        this.updateCam(dt);
+        return;
+      }
+
       if (this.phase === 'aim') {
-        if (keys['a'] || keys['arrowleft'] || aimHold.left) this.aim -= AIM_SPEED * dtScale;
-        if (keys['d'] || keys['arrowright'] || aimHold.right) this.aim += AIM_SPEED * dtScale;
-        if (keys['w'] || keys['arrowup'] || aimHold.up) this.aim -= AIM_SPEED * dtScale;
-        if (keys['s'] || keys['arrowdown'] || aimHold.down) this.aim += AIM_SPEED * dtScale;
-        if (this.charging) {
+        if (this.ownsActiveInput()) {
+          if (keys['a'] || keys['arrowleft'] || aimHold.left) this.aim -= AIM_SPEED * dtScale;
+          if (keys['d'] || keys['arrowright'] || aimHold.right) this.aim += AIM_SPEED * dtScale;
+          if (keys['w'] || keys['arrowup'] || aimHold.up) this.aim -= AIM_SPEED * dtScale;
+          if (keys['s'] || keys['arrowdown'] || aimHold.down) this.aim += AIM_SPEED * dtScale;
+        }
+        if (this.charging && this.ownsActiveInput()) {
           this.power = Math.min(MAX_POWER, this.power + 0.18 * dtScale);
           ui.powerBar.style.display = 'block';
           ui.powerFill.style.width = `${(this.power / MAX_POWER) * 100}%`;
@@ -1097,6 +1302,7 @@
       this.drawWater();
       this.drawFlora();
       this.drawOverlay();
+      this.netSnap(false);
     }
 
     drawFlora() {
@@ -1435,9 +1641,14 @@
       withScene(s => s.nudge(Number(btn.getAttribute('data-nudge'))));
     });
   });
-  document.getElementById('resetBtn').addEventListener('click', () => withScene(s => s.resetMatch()));
+  document.getElementById('resetBtn').addEventListener('click', () => {
+    if (window.GameyNet) GameyNet.reopenLobby();
+    else withScene(s => s.resetMatch());
+  });
   document.getElementById('resetPad').addEventListener('pointerdown', (e) => {
-    e.preventDefault(); withScene(s => s.resetMatch());
+    e.preventDefault();
+    if (window.GameyNet) GameyNet.reopenLobby();
+    else withScene(s => s.resetMatch());
   });
 
   document.addEventListener('gesturestart', (e) => e.preventDefault());

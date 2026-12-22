@@ -195,9 +195,131 @@
     @media (max-width: 720px) {
       .desk-only { display: none !important; }
     }
+
+    /* Lobby */
+    #lobby {
+      position: fixed; inset: 0; z-index: 40;
+      display: grid; place-items: center;
+      background: #041018ee;
+      padding: max(12px, var(--safe-t)) 14px max(12px, var(--safe-b));
+      overflow: auto;
+    }
+    #lobby[hidden] { display: none !important; }
+    .lobby-card {
+      width: min(520px, 100%);
+      background: var(--panel);
+      border: 1px solid #1c3348;
+      border-radius: 14px;
+      padding: 16px;
+      display: grid; gap: 12px;
+    }
+    .lobby-card h2 { margin: 0; font-size: 18px; }
+    .lobby-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+    .lobby-actions .ghost-btn, .lobby-actions .primary-btn { flex: 1 1 140px; min-height: 42px; }
+    .primary-btn {
+      border: 1px solid #7dffd266; background: #145246; color: #e8fff6;
+      border-radius: 999px; padding: 8px 14px; cursor: pointer; font: inherit; font-weight: 650;
+    }
+    .primary-btn:active { filter: brightness(1.15); }
+    #lobbyStatus { color: var(--muted); font-size: 12px; min-height: 1.4em; }
+    #lobbyStatus[data-ok="1"] { color: var(--ok); }
+    #lobbyStatus[data-ok="0"] { color: #f0c14b; }
+    .room-code {
+      font: 700 22px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace;
+      letter-spacing: 0.08em; text-align: center;
+      padding: 12px; border-radius: 10px; background: #071521; border: 1px dashed #2a4a66;
+      user-select: text; -webkit-user-select: text;
+    }
+    .lobby-field { display: grid; gap: 4px; }
+    .lobby-field label { color: var(--muted); font-size: 11px; }
+    .lobby-field input {
+      background: #071521; border: 1px solid var(--pad-border); color: var(--ink);
+      border-radius: 8px; padding: 8px 10px; font: inherit; min-height: 40px;
+      user-select: text; -webkit-user-select: text;
+    }
+    .cuke-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .team-block {
+      border: 1px solid #1c3348; border-radius: 10px; padding: 10px; display: grid; gap: 8px;
+    }
+    .team-block.red { border-color: #ff5a5f55; }
+    .team-block.blue { border-color: #4da3ff55; }
+    .team-block h3 { margin: 0; font-size: 13px; }
   </style>
 </head>
 <body>
+  
+  <div id="lobby">
+    <div class="lobby-card">
+      <h2>Gamey · 4v4</h2>
+      <div id="lobbyStatus"></div>
+
+      <div id="lobbyHome">
+        <p class="meta" style="margin:0;color:var(--muted)">Worms-style teams (4 cukes each). Online uses PeerJS — your browsers talk P2P; the cloud only brokers the room code.</p>
+        <div class="lobby-actions">
+          <button type="button" class="primary-btn" id="btnHost">Host room</button>
+          <button type="button" class="ghost-btn" id="btnJoin">Join room</button>
+          <button type="button" class="ghost-btn" id="btnLocal">Local hot-seat</button>
+        </div>
+      </div>
+
+      <div id="lobbyHost" hidden>
+        <div class="meta">Share this room code with your friend</div>
+        <div class="room-code" id="roomCode">……</div>
+        <div class="lobby-actions">
+          <button type="button" class="primary-btn" id="copyRoom">Copy code</button>
+          <button type="button" class="ghost-btn" id="btnBack">Back</button>
+        </div>
+      </div>
+
+      <div id="lobbyJoin" hidden>
+        <div class="lobby-field">
+          <label for="joinCode">Room code</label>
+          <input id="joinCode" autocomplete="off" spellcheck="false" placeholder="e.g. g7k2m9" />
+        </div>
+        <div class="lobby-actions">
+          <button type="button" class="primary-btn" id="btnDoJoin">Join</button>
+          <button type="button" class="ghost-btn" id="btnBack2" class="ghost-btn">Back</button>
+        </div>
+      </div>
+
+      <div id="lobbyRoster" hidden>
+        <div id="peerMeta" class="meta"></div>
+        <div id="readyState" class="meta">Red … · Blue …</div>
+        <div class="team-block red">
+          <h3>Your team (or Red)</h3>
+          <div class="lobby-field">
+            <label for="teamName">Team name</label>
+            <input id="teamName" maxlength="24" />
+          </div>
+          <div class="cuke-grid">
+            <div class="lobby-field"><label>Cuke 1</label><input data-cuke-name maxlength="16" /></div>
+            <div class="lobby-field"><label>Cuke 2</label><input data-cuke-name maxlength="16" /></div>
+            <div class="lobby-field"><label>Cuke 3</label><input data-cuke-name maxlength="16" /></div>
+            <div class="lobby-field"><label>Cuke 4</label><input data-cuke-name maxlength="16" /></div>
+          </div>
+        </div>
+        <div class="team-block blue" id="localBlueBlock" hidden>
+          <h3>Blue team</h3>
+          <div class="lobby-field">
+            <label for="teamNameBlue">Team name</label>
+            <input id="teamNameBlue" maxlength="24" />
+          </div>
+          <div class="cuke-grid">
+            <div class="lobby-field"><label>Cuke 1</label><input data-cuke-name-blue maxlength="16" /></div>
+            <div class="lobby-field"><label>Cuke 2</label><input data-cuke-name-blue maxlength="16" /></div>
+            <div class="lobby-field"><label>Cuke 3</label><input data-cuke-name-blue maxlength="16" /></div>
+            <div class="lobby-field"><label>Cuke 4</label><input data-cuke-name-blue maxlength="16" /></div>
+          </div>
+        </div>
+        <div class="lobby-actions">
+          <button type="button" class="primary-btn" id="readyBtn">Ready</button>
+          <button type="button" class="primary-btn" id="startLocalBtn" hidden>Start match</button>
+          <button type="button" class="ghost-btn" id="btnBack3">Back</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <div id="wrap">
     <header>
       <div>
@@ -254,7 +376,9 @@
       </div>
     </div>
   </div>
+  <script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.5/dist/peerjs.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/phaser@4.3.0/dist/phaser.min.js"></script>
+  <script src="./net.js"></script>
   <script src="./game.js"></script>
 </body>
 </html>
