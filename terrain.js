@@ -849,6 +849,10 @@
             } else if (dist[i] <= 2) { r *= 0.5; g *= 0.48; b *= 0.55; } // outline
             else if (y + 6 < H && !mask[i + 6 * W]) { r *= 0.72; g *= 0.72; b *= 0.8; } // underside shade
           }
+          // light falls off with depth; blasted rims are charred
+          const sc = t.scorch ? t.scorch[i] / 255 : 0;
+          const lit = (1.1 - (y / H) * 0.26) * (1 - sc * 0.62);
+          r *= lit; g *= lit; b *= lit + 0.02;
           if (y >= waterY) { r = r * 0.55 + 20; g = g * 0.65 + 45; b = b * 0.55 + 80; }
         }
         d[o] = r; d[o + 1] = g; d[o + 2] = b; d[o + 3] = a;

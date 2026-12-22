@@ -5,32 +5,31 @@
   const GRAVITY = 0.16;
   const MAX_POWER = 14;
   const BODY_R = 9; // ~WA coffin (9×16); was 14 with oversized sprites
-  const CUKE_SCALE = 0.30; // sheet 48×56 → ~17px tall (~3.1% of 540; ~4.7% at ZOOM_PLAY 1.5)
+  const CUKE_W = 26, CUKE_H = 34; // tools/make-cukes.py — 1 texel = 1 world px
+  const CUKE_HEAD = 9; // the sprite stands taller than the walking circle; shots can hit the head
   const TURN_TIME = 30;
   const AIM_SPEED = 0.045;
   const WALK_SPEED = 0.7; // px per frame
   const MAX_CLIMB = 3;    // px up per px forward (about 70°)
   // Neo Geo–style discrete scale steps (chunky pixel zoom, not smooth float)
   const ZOOM_STEPS = [1, 1.25, 1.5, 1.75, 2, 2.5, 3];
-  const ZOOM_MIN = ZOOM_STEPS[0];
   const ZOOM_MAX = ZOOM_STEPS[ZOOM_STEPS.length - 1];
   const ZOOM_PLAY = 1.5;
   const ZOOM_FLIGHT = 1;
-  const ZOOM_IMPACT = 2.5;
+  const ZOOM_IMPACT = 2;
 
-  function snapZoom(z) {
-    let best = ZOOM_STEPS[0], bd = Infinity;
-    for (const s of ZOOM_STEPS) {
-      const d = Math.abs(s - z);
-      if (d < bd) { bd = d; best = s; }
-    }
-    return best;
+  function fitZoom() { // zoom at which the whole stage is on screen
+    const cam = sceneRef?.cameras?.main;
+    return cam ? Math.min(1, cam.width / W, cam.height / H) : 1;
   }
-  function stepZoom(z, dir) {
-    const s = snapZoom(z);
-    let i = ZOOM_STEPS.indexOf(s);
-    if (i < 0) i = 0;
-    return ZOOM_STEPS[Phaser.Math.Clamp(i + dir, 0, ZOOM_STEPS.length - 1)];
+  // Neo Geo hardware shrank in fine nearest-neighbour steps: quantise to 1/16ths
+  function snapZoom(z) {
+    return Phaser.Math.Clamp(Math.round(z * 16) / 16, fitZoom(), ZOOM_MAX);
+  }
+  function stepZoom(z, dir) { // the zoom buttons jump between coarse levels
+    const levels = [fitZoom(), ...ZOOM_STEPS.filter((s) => s > fitZoom() + 0.05)];
+    if (dir > 0) return levels.find((s) => s > z + 0.05) ?? ZOOM_MAX;
+    return [...levels].reverse().find((s) => s < z - 0.05) ?? levels[0];
   }
 
   const WEAPONS = [
@@ -73,8 +72,8 @@
     }
 
     preload() {
-      this.load.spritesheet('cuke-red', 'assets/cuke-red.png', { frameWidth: 48, frameHeight: 56 });
-      this.load.spritesheet('cuke-blue', 'assets/cuke-blue.png', { frameWidth: 48, frameHeight: 56 });
+      this.load.spritesheet('cuke-red', 'assets/cuke-red.png', { frameWidth: CUKE_W, frameHeight: CUKE_H });
+      this.load.spritesheet('cuke-blue', 'assets/cuke-blue.png', { frameWidth: CUKE_W, frameHeight: CUKE_H });
       this.load.spritesheet('torpedo', 'assets/torpedo.png', { frameWidth: 16, frameHeight: 10 });
       this.load.spritesheet('depth-charge', 'assets/depth-charge.png', { frameWidth: 14, frameHeight: 14 });
       this.load.spritesheet('sticky', 'assets/sticky.png', { frameWidth: 12, frameHeight: 12 });
@@ -91,10 +90,10 @@
         });
       };
       // idle: bob + occasional blink
-      mk('red-idle', 'cuke-red', [0, 1, 0, 1, 0, 2, 0, 1], 5);
-      mk('blue-idle', 'cuke-blue', [0, 1, 0, 1, 0, 2, 0, 1], 5);
-      mk('red-charge', 'cuke-red', [3, 3, 1, 3], 6);
-      mk('blue-charge', 'cuke-blue', [3, 3, 1, 3], 6);
+      mk('red-idle', 'cuke-red', [0, 1, 2, 3, 0, 1, 2, 3, 0, 4, 2, 3], 6);
+      mk('blue-idle', 'cuke-blue', [0, 1, 2, 3, 0, 1, 2, 3, 0, 4, 2, 3], 6);
+      mk('red-charge', 'cuke-red', [5, 6], 9);
+      mk('blue-charge', 'cuke-blue', [5, 6], 9);
       mk('torpedo-spin', 'torpedo', [0, 1, 2], 12);
       mk('depth-spin', 'depth-charge', [0, 1, 2], 10);
       mk('sticky-pulse', 'sticky', [0, 1, 2], 8);
@@ -127,7 +126,6 @@
 
       // Skip Lights pipeline — it crushed the scene on mobile. Glow via pixels only.
       this.cameras.main.setBackgroundColor(0x1a4a66);
-      this.cameras.main.setBounds(0, 0, W, H);
       this.camZoomFloat = ZOOM_PLAY;
       this.camFx = { mode: 'play', x: W / 2, y: H / 2, zoom: ZOOM_PLAY, follow: 0.2 };
       this.cameras.main.setZoom(snapZoom(this.camZoomFloat));
@@ -137,6 +135,26 @@
       pg.fillCircle(4, 4, 4);
       pg.generateTexture('bubble', 8, 8);
       pg.destroy();
+
+      const glow = (key, rgb) => {
+        const cv = document.createElement('canvas');
+        cv.width = cv.height = 64;
+        const cx = cv.getContext('2d');
+        const gr = cx.createRadialGradient(32, 32, 0, 32, 32, 32);
+        gr.addColorStop(0, `rgba(${rgb},0.9)`);
+        gr.addColorStop(0.35, `rgba(${rgb},0.4)`);
+        gr.addColorStop(1, `rgba(${rgb},0)`);
+        cx.fillStyle = gr;
+        cx.fillRect(0, 0, 64, 64);
+        if (!this.textures.exists(key)) this.textures.addCanvas(key, cv);
+      };
+      glow('glow-aqua', '90,255,225');
+      glow('glow-lime', '205,255,90');
+      glow('glow-fire', '255,170,80');
+      this.rayGfx = this.add.graphics().setDepth(-0.8).setBlendMode('ADD');
+      this.glowGfx = this.add.graphics().setDepth(17).setBlendMode('ADD');
+      this.shotGlow = this.add.image(0, 0, 'glow-fire').setDepth(15.5).setBlendMode('ADD').setVisible(false);
+      this.booms = [];
 
       this.terrainImage = this.add.image(W / 2, H / 2, 'bubble').setDepth(0).setAlpha(0);
       this.bubbleEmitter = this.add.particles(0, 0, 'bubble', {
@@ -161,7 +179,6 @@
       this.bubbleGfx = this.add.graphics().setDepth(9); // cuke bubbles under units
       this.aimGfx = this.add.graphics().setDepth(20);
       this.fxGfx = this.add.graphics().setDepth(15);
-      this.hudGfx = this.add.graphics().setDepth(30);
       this.fish = [];
       this.plankton = [];
       this.cukeBubbles = [];
@@ -351,6 +368,7 @@
       const img = ctx.createImageData(W, H);
       GameyTerrain.paint(this.terrain, img.data, this.waterY || H - 14);
       ctx.putImageData(img, 0, 0);
+      this.paintData = img.data;
       const tops = new Int16Array(W);
       for (let x = 0; x < W; x++) tops[x] = this.surfaceY(x);
       this.tops = tops;
@@ -367,15 +385,33 @@
       if (!g) return;
       g.clear();
       // Depth bands
-      for (let band = 0; band < 8; band++) {
-        const y0 = (H * band / 8) | 0;
-        const y1 = (H * (band + 1) / 8) | 0;
-        const t = band / 7;
+      const BANDS = 64; // enough that the gradient doesn't stripe
+      for (let band = 0; band < BANDS; band++) {
+        const y0 = (H * band / BANDS) | 0;
+        const y1 = (H * (band + 1) / BANDS) | 0;
+        const t = band / (BANDS - 1);
         const [c0, c1] = this.terrain?.theme.water || [[42, 105, 150], [92, 165, 195]];
         const col = Phaser.Display.Color.GetColor(...c0.map((v, k) => (v + (c1[k] - v) * t) | 0));
         g.fillStyle(col, 1);
-        g.fillRect(0, y0, W, y1 - y0 + 1);
+        const above = band === 0 ? H : 0, below = band === BANDS - 1 ? H : 0;
+        g.fillRect(-W, y0 - above, W * 3, y1 - y0 + 1 + above + below);
       }
+      // Slow shafts of light from the surface
+      const rays = this.rayGfx;
+      rays.clear();
+      const strength = this.terrain?.themeName === 'abyss' ? 0.45 : 1;
+      for (let i = 0; i < 7; i++) {
+        const x = ((i * 157 + this.t * 7) % (W + 260)) - 130 + Math.sin(this.t * 0.4 + i) * 14;
+        const w = 22 + (i % 3) * 17;
+        const a = (0.028 + 0.018 * Math.sin(this.t * 0.8 + i * 2.3)) * strength;
+        for (let k = 0; k < 3; k++) { // three nested shafts = soft edges
+          const in1 = w * k * 0.16;
+          rays.fillStyle(0x9fe8ff, a);
+          rays.fillTriangle(x + in1, 0, x + w - in1, 0, x - 130 + in1, H * 0.85);
+          rays.fillTriangle(x + w - in1, 0, x + w - 130 - in1, H * 0.85, x - 130 + in1, H * 0.85);
+        }
+      }
+
       // Moving caustic dapples (drift with current)
       const t = this.t;
       const drift = t * (22 + this.current * 140);
@@ -384,7 +420,7 @@
         const x = ((baseX + drift * (0.6 + (i % 5) * 0.12)) % (W + 80)) - 40;
         const y = 30 + ((i * 67.1 + t * 8) % (H - 60));
         const pulse = 0.5 + 0.5 * Math.sin(t * 2.1 + i * 0.7);
-        const a = 0.045 + pulse * 0.07;
+        const a = 0.025 + pulse * 0.04;
         g.fillStyle(0xd8f6ff, a);
         g.fillEllipse(x, y, 48 + (i % 4) * 10, 14 + (i % 3) * 6);
         g.fillStyle(0xffffff, a * 0.45);
@@ -559,86 +595,104 @@
 
     carveCircle(cx, cy, r, spawnDebris = false) {
       const r2 = r * r;
-      const x0 = Math.max(0, (cx - r) | 0), x1 = Math.min(W - 1, (cx + r) | 0);
-      const y0 = Math.max(0, (cy - r) | 0), y1 = Math.min(H - 1, (cy + r) | 0);
-      const removed = [];
+      const x0 = Math.max(0, (cx - r - 7) | 0), x1 = Math.min(W - 1, (cx + r + 7) | 0);
+      const y0 = Math.max(0, (cy - r - 7) | 0), y1 = Math.min(H - 1, (cy + r + 7) | 0);
+      // sample the painted terrain first, so the chunks are the actual stuff that was there
+      if (spawnDebris) this.spawnVoxelDebris(cx, cy, r);
+      const scorch = this.terrain.scorch || (this.terrain.scorch = new Uint8Array(W * H));
       for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
-        const dx = x - cx, dy = y - cy;
-        if (dx * dx + dy * dy > r2) continue;
-        this.terrain.back[this.idx(x, y)] = 0; // blast through cave walls + sails too
-        this.terrain.deco[this.idx(x, y)] = 0;
-        if (!this.solid(x, y)) continue;
-        const m = this.mat[this.idx(x, y)] || 1;
-        if (spawnDebris && ((x + y) % 3 === 0)) removed.push({ x, y, m });
-        this.setSolid(x, y, 0);
-        this.mat[this.idx(x, y)] = 0;
+        const dx = x - cx, dy = y - cy, d2 = dx * dx + dy * dy, i = this.idx(x, y);
+        if (d2 > r2) { // char the rim of the crater
+          const d = Math.sqrt(d2) - r;
+          if (d < 7 && this.mask[i]) scorch[i] = Math.max(scorch[i], (255 * (1 - d / 7)) | 0);
+          continue;
+        }
+        this.terrain.back[i] = 0; // blast through cave walls + sails too
+        this.terrain.deco[i] = 0;
+        this.mask[i] = 0;
+        this.mat[i] = 0;
       }
-      if (spawnDebris) this.spawnVoxelDebris(cx, cy, removed);
       this.cullFlora();
     }
 
-    spawnVoxelDebris(cx, cy, removed) {
-      const max = 48;
-      const step = Math.max(1, (removed.length / max) | 0);
-      for (let i = 0; i < removed.length; i += step) {
-        const cell = removed[i];
-        const [cr, cg, cb] = GameyTerrain.color(cell.m, this.terrain.theme);
-        const ang = Math.atan2(cell.y - cy, cell.x - cx) + (Math.random() - 0.5) * 0.8;
-        const spd = 1.2 + Math.random() * 3.5;
+    /** Break the blast area into 4px cubes coloured from the painted terrain. */
+    spawnVoxelDebris(cx, cy, r) {
+      const px = this.paintData;
+      if (!px) return;
+      const cells = [];
+      for (let y = (cy - r) | 0; y <= cy + r; y += 4) {
+        for (let x = (cx - r) | 0; x <= cx + r; x += 4) {
+          if (x < 0 || x >= W || y < 0 || y >= H || (x - cx) ** 2 + (y - cy) ** 2 > r * r) continue;
+          if (this.solid(x, y)) cells.push([x, y]);
+        }
+      }
+      for (const [x, y] of cells) {
+        const o = this.idx(x, y) * 4;
+        const away = Math.atan2(y - cy, x - cx) + (Math.random() - 0.5) * 0.7;
+        const near = 1 - Math.hypot(x - cx, y - cy) / (r + 1);
+        const spd = 1.1 + near * 2.6 + Math.random() * 1.8;
         this.debris.push({
-          x: cell.x, y: cell.y,
-          vx: Math.cos(ang) * spd + this.current * 8,
-          vy: Math.sin(ang) * spd - 1.5 - Math.random() * 2,
-          rot: Math.random() * Math.PI, vr: (Math.random() - 0.5) * 0.25,
-          size: 2 + (Math.random() * 4) | 0,
-          r: cr, g: cg, b: cb,
-          life: 50 + (Math.random() * 40) | 0,
-          bounce: 1,
+          x, y,
+          vx: Math.cos(away) * spd,
+          vy: Math.sin(away) * spd - 1.6 - Math.random() * 2.2,
+          size: Math.random() < 0.25 ? 5 : Math.random() < 0.5 ? 4 : 3,
+          r: px[o], g: px[o + 1], b: px[o + 2],
+          life: 110 + Math.random() * 90,
+          rest: false,
         });
       }
+      if (this.debris.length > 320) this.debris.splice(0, this.debris.length - 320);
     }
 
     updateDebris(dtScale) {
       for (const d of this.debris) {
-        d.vy += GRAVITY * 0.9 * dtScale;
-        d.vx += this.current * 0.35 * dtScale;
-        d.x += d.vx * dtScale;
-        d.y += d.vy * dtScale;
-        d.rot += d.vr * dtScale;
         d.life -= dtScale;
-        if (d.bounce && d.y > 0 && this.solid(d.x, d.y)) {
-          d.y -= 2; d.vy *= -0.35; d.vx *= 0.7; d.bounce = 0;
+        if (d.rest) {
+          if (this.solid(d.x, d.y + d.size)) continue;
+          d.rest = false;
         }
+        d.vy = Math.min(9, d.vy + GRAVITY * 1.1 * dtScale);
+        d.vx += this.current * 0.3 * dtScale;
+        const nx = d.x + d.vx * dtScale, ny = d.y + d.vy * dtScale;
+        if (this.solid(nx, d.y)) d.vx *= -0.45; else d.x = nx;
+        if (this.solid(d.x, ny + d.size - 1)) {
+          if (Math.abs(d.vy) < 1.3) { d.rest = true; d.vx = d.vy = 0; }
+          else { d.vy *= -0.4; d.vx *= 0.7; }
+        } else d.y = ny;
       }
-      this.debris = this.debris.filter(d => d.life > 0 && d.y < H + 20);
+      this.debris = this.debris.filter((d) => d.life > 0 && d.y < H + 20);
     }
 
+    /** A lit cube: front face, bright top, shaded side. Plain rects keep the pixels crisp. */
     drawVoxel(fx, d) {
-      const s = d.size;
-      const alpha = Math.max(0, Math.min(1, d.life / 35));
-      // pseudo-3D block: top + left + right faces (fake light from top-left)
-      const cos = Math.cos(d.rot), sin = Math.sin(d.rot);
-      const hx = s * 0.55, hy = s * 0.35;
-      const x = d.x, y = d.y;
-      const top = Phaser.Display.Color.GetColor(
-        Math.min(255, (d.r + 50) | 0), Math.min(255, (d.g + 45) | 0), Math.min(255, (d.b + 35) | 0)
-      );
-      const left = Phaser.Display.Color.GetColor(d.r, d.g, d.b);
-      const right = Phaser.Display.Color.GetColor(
-        Math.max(0, (d.r * 0.55) | 0), Math.max(0, (d.g * 0.55) | 0), Math.max(0, (d.b * 0.55) | 0)
-      );
-      // top face parallelogram
-      fx.fillStyle(top, alpha);
-      fx.fillTriangle(x, y - hy, x + hx, y, x, y + hy * 0.15);
-      fx.fillTriangle(x, y - hy, x, y + hy * 0.15, x - hx, y);
-      // left face
-      fx.fillStyle(left, alpha);
-      fx.fillTriangle(x - hx, y, x, y + hy * 0.15, x - hx * 0.2, y + s);
-      fx.fillTriangle(x, y + hy * 0.15, x + 0.2, y + s, x - hx * 0.2, y + s);
-      // right face
-      fx.fillStyle(right, alpha);
-      fx.fillTriangle(x + hx, y, x + hx * 0.2, y + s, x, y + hy * 0.15);
-      fx.fillTriangle(x, y + hy * 0.15, x + hx * 0.2, y + s, x + 0.2, y + s);
+      const s = d.size, depth = (s + 1) >> 1;
+      const x = Math.round(d.x - s / 2), y = Math.round(d.y);
+      const a = Math.min(1, d.life / 30);
+      const shade = (k) => Phaser.Display.Color.GetColor(
+        Math.min(255, (d.r * k + (k > 1 ? 26 : 0)) | 0), Math.min(255, (d.g * k + (k > 1 ? 24 : 0)) | 0),
+        Math.min(255, (d.b * k + (k > 1 ? 20 : 0)) | 0));
+      const top = shade(1.35), side = shade(0.5);
+      for (let k = 1; k <= depth; k++) {
+        fx.fillStyle(top, a); fx.fillRect(x + k, y - k, s, 1);
+        fx.fillStyle(side, a); fx.fillRect(x + s + k - 1, y - k + 1, 1, s);
+      }
+      fx.fillStyle(shade(0.95), a);
+      fx.fillRect(x, y, s, s);
+    }
+
+    /** Flash, shockwave, embers and shake — shared by host and guest. */
+    boomFx(x, y, r) {
+      const flash = this.add.image(x, y, 'glow-fire').setDepth(18).setBlendMode('ADD').setDisplaySize(r * 7, r * 7);
+      const core = this.add.image(x, y, 'glow-fire').setDepth(19).setBlendMode('ADD').setDisplaySize(r * 2.4, r * 2.4);
+      this.booms.push({ x, y, r, age: 0, flash, core });
+      this.cameras.main.shake(260, r * 0.00022);
+      for (let i = 0; i < 26; i++) {
+        const a = Math.random() * Math.PI * 2, v = 1 + Math.random() * 4;
+        this.particles.push({
+          x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v - 1, life: 22 + Math.random() * 26,
+          color: Math.random() < 0.6 ? 0xffb347 : 0x7dffd2,
+        });
+      }
     }
 
     clearLight(light) {
@@ -725,6 +779,7 @@
       for (const c of this.cukes) {
         try { c.sprite?.destroy(); } catch (_) {}
         try { c.label?.destroy(); } catch (_) {}
+        c.halo?.destroy();
         this.clearLight(c.light);
         try { c.point?.destroy(); } catch (_) {}
       }
@@ -763,9 +818,12 @@
       }
       for (const s of order) {
         const sy = this.surfaceY(s.x) - BODY_R - 1;
-        const sprite = this.add.sprite(s.x, sy, s.sheet, 0).setDepth(10).setScale(CUKE_SCALE);
+        const sprite = this.add.sprite(s.x, sy, s.sheet, 0).setDepth(10)
+          .setOrigin(0.5, (CUKE_H - BODY_R - 1) / CUKE_H); // tentacle tips on the ground
+        const halo = this.add.image(s.x, sy, s.team === 0 ? 'glow-aqua' : 'glow-lime')
+          .setDepth(9.5).setBlendMode('ADD').setDisplaySize(52, 58);
         sprite.play(s.idle);
-        const label = this.add.text(s.x, sy - BODY_R - 11, s.name, {
+        const label = this.add.text(s.x, sy - BODY_R - 23, s.name, {
           fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
           fontSize: '9px',
           color: s.team === 0 ? '#ffc4c4' : '#c4e4ff',
@@ -776,7 +834,7 @@
         const cuke = {
           x: s.x, y: sy, vx: 0, vy: 0, hp: 100, team: s.team, alive: true,
           name: s.name, glow: s.glow, sprite, label, idle: s.idle, charge: s.charge,
-          light: null, point: null,
+          halo, light: null, point: null,
         };
         this.dropCuke(cuke);
         this.syncCuke(cuke);
@@ -791,8 +849,13 @@
       c.sprite.setPosition(c.x, c.y);
       c.sprite.setVisible(c.alive);
       c.sprite.setAlpha(c.alive ? 1 : 0);
+      if (c.halo) {
+        const on = c === this.cukes[this.active];
+        c.halo.setPosition(c.x, c.y - 5).setVisible(c.alive)
+          .setAlpha((on ? 0.5 : 0.28) + Math.sin(this.t * (on ? 5 : 2.2) + c.x) * 0.09);
+      }
       if (c.label) {
-        c.label.setPosition(c.x, c.y - BODY_R - 11);
+        c.label.setPosition(c.x, c.y - BODY_R - 23);
         c.label.setVisible(c.alive);
         const active = c === this.cukes[this.active] && this.phase === 'aim';
         c.label.setColor(c.team === 0 ? (active ? '#ffe0e0' : '#ffc4c4') : (active ? '#e8f6ff' : '#c4e4ff'));
@@ -892,15 +955,15 @@
 
     clampCam() {
       const cam = this.cameras.main;
-      this.camZoomFloat = Phaser.Math.Clamp(this.camZoomFloat ?? cam.zoom, ZOOM_MIN, ZOOM_MAX);
+      this.camZoomFloat = Phaser.Math.Clamp(this.camZoomFloat ?? cam.zoom, fitZoom(), ZOOM_MAX);
       const z = snapZoom(this.camZoomFloat);
       cam.setZoom(z);
-      const halfW = (W / 2) / z;
-      const halfH = (H / 2) / z;
-      const mx = Phaser.Math.Clamp(cam.midPoint.x, halfW, W - halfW);
-      const my = Phaser.Math.Clamp(cam.midPoint.y, halfH, H - halfH);
+      const halfW = (cam.width / 2) / z;
+      const halfH = (cam.height / 2) / z;
+      const mx = halfW * 2 >= W ? W / 2 : Phaser.Math.Clamp(cam.midPoint.x, halfW, W - halfW);
+      const my = halfH * 2 >= H ? H / 2 : Phaser.Math.Clamp(cam.midPoint.y, halfH, H - halfH);
       cam.centerOn(mx, my);
-      ui.zoomLabel.textContent = Number.isInteger(z) ? `×${z}` : `×${z}`;
+      ui.zoomLabel.textContent = `×${+z.toFixed(2)}`;
     }
 
     focusCuke(hard = false) {
@@ -1086,6 +1149,7 @@
     explode(x, y, radius = 28, damage = 45) {
       this.clearProjectile();
       this.carveCircle(x, y, radius, true);
+      this.boomFx(x, y, radius);
       this.paintTerrain();
       this.burst(x, y, 0xfff0a8, 22);
       this.burst(x, y, 0x7dffd2, 14);
@@ -1168,7 +1232,7 @@
         for (const c of this.cukes) {
           if (!c.alive || c === this.cukes[this.active]) continue;
           const dx = c.x - p.x, dy = c.y - p.y;
-          if (dx * dx + dy * dy < (BODY_R + 2) ** 2) { hitCuke = c; break; }
+          if (dx * dx + dy * dy < (BODY_R + 2) ** 2 || dx * dx + (dy - CUKE_HEAD) ** 2 < 49) { hitCuke = c; break; }
         }
 
         if (hitTerrain || hitCuke) {
@@ -1337,6 +1401,7 @@
     applyRemoteCarve(msg) {
       if (window.GameyNet?.isHost()) return;
       this.carveCircle(msg.x, msg.y, msg.r, true);
+      this.boomFx(msg.x, msg.y, msg.r);
       this.paintTerrain();
     }
 
@@ -1606,29 +1671,16 @@
       for (const c of this.cukes) {
         if (!c.alive) continue;
         g.fillStyle(0x000000, 0.45);
-        g.fillRect(c.x - 7, c.y - BODY_R - 8, 14, 2);
+        g.fillRect(c.x - 7, c.y - BODY_R - 21, 14, 2);
         const col = c.hp > 40 ? 0x3dd68c : c.hp > 20 ? 0xf0c14b : 0xff5a5f;
         g.fillStyle(col, 1);
-        g.fillRect(c.x - 7, c.y - BODY_R - 8, 14 * (c.hp / 100), 2);
+        g.fillRect(c.x - 7, c.y - BODY_R - 21, 14 * (c.hp / 100), 2);
       }
 
-      if (this.phase === 'aim' && this.cukes[this.active]?.alive) {
-        const c = this.cukes[this.active];
-        const len = 42 + this.power * 3;
-        g.lineStyle(2, 0xffffff, 0.9);
-        g.beginPath();
-        g.moveTo(c.x, c.y);
-        g.lineTo(c.x + Math.cos(this.aim) * len, c.y + Math.sin(this.aim) * len);
-        g.strokePath();
-        for (let i = 1; i <= 5; i++) {
-          const t = i / 5;
-          g.fillStyle(0xf0c14b, 0.3 + t * 0.5);
-          g.fillCircle(
-            c.x + Math.cos(this.aim) * (18 + t * 50),
-            c.y + Math.sin(this.aim) * (18 + t * 50),
-            2
-          );
-        }
+      const glow = this.glowGfx;
+      glow.clear();
+      if (this.phase === 'aim' && this.cukes[this.active]?.alive && (this.turnReveal || 0) <= 0) {
+        this.drawAim(g, glow, this.cukes[this.active]);
       }
 
       const fx = this.fxGfx;
@@ -1645,23 +1697,66 @@
           fx.fillCircle(this.projectile.x, this.projectile.y, 3);
         }
       }
-      for (const p of this.particles) {
-        fx.fillStyle(p.color, Math.max(0, p.life / 40));
-        fx.fillRect(p.x, p.y, 3, 3);
-      }
+      const shot = this.projectile;
+      this.shotGlow.setVisible(!!shot);
+      if (shot) this.shotGlow.setPosition(shot.x, shot.y).setDisplaySize(64, 64).setAlpha(0.6 + Math.sin(this.t * 20) * 0.15);
       for (const d of this.debris) this.drawVoxel(fx, d);
+      for (const p of this.particles) {
+        glow.fillStyle(p.color, Math.min(1, p.life / 26));
+        glow.fillRect(Math.round(p.x) - 1, Math.round(p.y) - 1, 3, 3);
+      }
+      this.booms = this.booms.filter((b) => {
+        b.age += 1;
+        const k = b.age / 22;
+        if (k >= 1) { b.flash.destroy(); b.core.destroy(); return false; }
+        b.flash.setAlpha((1 - k) * (1 - k));
+        b.core.setAlpha(1 - k);
+        glow.lineStyle(3 * (1 - k) + 1, 0xbfffee, (1 - k) * 0.8);
+        glow.strokeCircle(b.x, b.y, b.r * (0.5 + 1.3 * Math.sqrt(k)));
+        return true;
+      });
+    }
 
-      // current widget (screen space via scroll factor 0)
-      const hud = this.hudGfx;
-      hud.clear();
-      hud.setScrollFactor(0);
-      hud.fillStyle(0x000000, 0.35);
-      hud.fillRect(W / 2 - 50, 8, 100, 22);
-      hud.lineStyle(3, 0x7dffd2, 1);
-      hud.beginPath();
-      hud.moveTo(W / 2 - this.current * 400, 20);
-      hud.lineTo(W / 2 + this.current * 400, 20);
-      hud.strokePath();
+    /** Marching chevrons that fill with power, ending in a reticle. */
+    drawAim(g, glow, c) {
+      const dx = Math.cos(this.aim), dy = Math.sin(this.aim);
+      const ox = c.x, oy = c.y - 6;
+      const power = this.charging || this.localCharge
+        ? Math.max(this.power || 0, this.localPower || 0) / MAX_POWER : 0;
+      const tint = c.team === 0 ? 0x7dffe4 : 0xd8ff6a;
+      const N = 6;
+      const chevron = (gfx, d, w, colour, alpha, width) => {
+        const x = ox + dx * d, y = oy + dy * d;
+        gfx.lineStyle(width, colour, alpha);
+        gfx.beginPath();
+        gfx.moveTo(x - dx * 3 - dy * w, y - dy * 3 + dx * w);
+        gfx.lineTo(x + dx * 2, y + dy * 2);
+        gfx.lineTo(x - dx * 3 + dy * w, y - dy * 3 - dx * w);
+        gfx.strokePath();
+      };
+      const march = (this.t * 9) % 8;
+      for (let i = 0; i < N; i++) {
+        const d = 17 + i * 8 + march;
+        const w = 2.2 + i * 0.45;
+        const lit = power * N > i;
+        const hot = i < 2 ? 0x7dffb0 : i < 4 ? 0xffd84a : 0xff5a5f;
+        const colour = power ? (lit ? hot : 0x6f8fa0) : tint;
+        const alpha = i === 0 ? march / 8 : 0.95;
+        chevron(g, d, w, 0x041018, alpha * 0.8, 3.5);
+        chevron(g, d, w, colour, alpha, 1.8);
+        if (lit || !power) chevron(glow, d, w, colour, alpha * 0.28, 5);
+      }
+      const tx = ox + dx * 74, ty = oy + dy * 74;
+      const spin = this.t * 1.6;
+      g.lineStyle(3, 0x041018, 0.8); g.strokeCircle(tx, ty, 5);
+      g.lineStyle(1.4, 0xffffff, 0.95); g.strokeCircle(tx, ty, 5);
+      g.fillStyle(tint, 1); g.fillRect(tx - 1, ty - 1, 2, 2);
+      for (let k = 0; k < 4; k++) {
+        const a = spin + (k * Math.PI) / 2;
+        g.lineStyle(1.6, tint, 1);
+        g.lineBetween(tx + Math.cos(a) * 6, ty + Math.sin(a) * 6, tx + Math.cos(a) * 10, ty + Math.sin(a) * 10);
+      }
+      glow.fillStyle(tint, 0.2); glow.fillCircle(tx, ty, 9);
     }
   }
 
@@ -1680,8 +1775,7 @@
       preserveDrawingBuffer: true,
     },
     scale: {
-      mode: Phaser.Scale.FIT,
-      autoCenter: Phaser.Scale.CENTER_BOTH,
+      mode: Phaser.Scale.NONE, // fitCanvas() sizes the view to the stage shape
       width: W,
       height: H,
     },
@@ -1689,6 +1783,20 @@
   };
 
   const game = new Phaser.Game(config);
+
+  // Match the canvas to the stage's shape so pixels stay square (no stretching)
+  function fitCanvas() {
+    const r = document.getElementById('game').getBoundingClientRect();
+    if (!r.width || !r.height || !game.isBooted) return;
+    const a = r.width / r.height;
+    const w = Math.round(a > W / H ? W : H * a), h = Math.round(a > W / H ? W / a : H);
+    if (w !== game.scale.width || h !== game.scale.height) {
+      game.scale.resize(w, h);
+      if (sceneRef?.cameras?.main) sceneRef.clampCam();
+    }
+  }
+  new ResizeObserver(fitCanvas).observe(document.getElementById('game'));
+  game.events.once('ready', fitCanvas);
 
   // --- DOM controls bridge ---
   function withScene(fn) {
@@ -1749,8 +1857,8 @@
         zoom: sceneRef.cameras.main.zoom,
         midWorld: (() => {
           const rect = sceneRef.game.canvas.getBoundingClientRect();
-          const mx = ((a.x + b.x) / 2 - rect.left) * (W / rect.width);
-          const my = ((a.y + b.y) / 2 - rect.top) * (H / rect.height);
+          const mx = ((a.x + b.x) / 2 - rect.left) * (sceneRef.scale.width / rect.width);
+          const my = ((a.y + b.y) / 2 - rect.top) * (sceneRef.scale.height / rect.height);
           return sceneRef.cameras.main.getWorldPoint(mx, my);
         })(),
       };
@@ -1772,8 +1880,8 @@
       sceneRef.camZoomFloat = newZoom;
       cam.setZoom(newZoom);
       const midX = (a.x + b.x) / 2, midY = (a.y + b.y) / 2;
-      const gx = (midX - rect.left) * (W / rect.width);
-      const gy = (midY - rect.top) * (H / rect.height);
+      const gx = (midX - rect.left) * (sceneRef.scale.width / rect.width);
+      const gy = (midY - rect.top) * (sceneRef.scale.height / rect.height);
       const wp = cam.getWorldPoint(gx, gy);
       cam.scrollX += pinchStart.midWorld.x - wp.x;
       cam.scrollY += pinchStart.midWorld.y - wp.y;
@@ -1786,8 +1894,8 @@
         aimingPointer = null; // this gesture is a pan, not an aim
       }
       if (panDrag.panned) {
-        const worldDx = dx * (W / rect.width) / cam.zoom;
-        const worldDy = dy * (H / rect.height) / cam.zoom;
+        const worldDx = dx * (sceneRef.scale.width / rect.width) / cam.zoom;
+        const worldDy = dy * (sceneRef.scale.height / rect.height) / cam.zoom;
         cam.centerOn(cam.midPoint.x - worldDx, cam.midPoint.y - worldDy);
         panDrag.x = e.clientX;
         panDrag.y = e.clientY;
@@ -1800,8 +1908,8 @@
     if (panDrag && panDrag.id === e.pointerId && !panDrag.panned && sceneRef) {
       // Tap → aim
       const rect = sceneRef.game.canvas.getBoundingClientRect();
-      const gx = (e.clientX - rect.left) * (W / rect.width);
-      const gy = (e.clientY - rect.top) * (H / rect.height);
+      const gx = (e.clientX - rect.left) * (sceneRef.scale.width / rect.width);
+      const gy = (e.clientY - rect.top) * (sceneRef.scale.height / rect.height);
       const wp = sceneRef.cameras.main.getWorldPoint(gx, gy);
       sceneRef.aimAtWorld(wp.x, wp.y);
     }
@@ -1817,8 +1925,8 @@
     if (!sceneRef) return;
     e.preventDefault();
     const rect = sceneRef.game.canvas.getBoundingClientRect();
-    const gx = (e.clientX - rect.left) * (W / rect.width);
-    const gy = (e.clientY - rect.top) * (H / rect.height);
+    const gx = (e.clientX - rect.left) * (sceneRef.scale.width / rect.width);
+    const gy = (e.clientY - rect.top) * (sceneRef.scale.height / rect.height);
     const before = sceneRef.cameras.main.getWorldPoint(gx, gy);
     sceneRef.camFx.mode = 'play';
     sceneRef.camFx.zoom = stepZoom(sceneRef.camZoomFloat, e.deltaY > 0 ? -1 : 1);

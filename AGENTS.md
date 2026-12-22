@@ -32,7 +32,7 @@ index.html      # shell, lobby, mobile controls, Phaser + PeerJS CDN
 net.js          # PeerJS lobby, roster sync, host/guest messaging
 game.js         # scene, ballistics, flora, 4v4, net hooks
 terrain.js      # seeded map generator + terrain painter (no DOM)
-tools/          # check-terrain.js (node)
+tools/          # check-terrain.js (node), make-cukes.py (Pillow)
 assets/
   cuke-red.png  # 4×48×56 spritesheet: idle, bob, blink, charge
   cuke-blue.png
@@ -60,9 +60,10 @@ Must be served over HTTP (module-free, but relative `assets/` need a server).
 - **Terrain:** `Uint8Array` mask + parallel `mat`; `paintTerrain()` uploads a canvas texture each carve. Generator and painter live in `terrain.js` (see below).
 - **Sim:** custom gravity / current / circle carve; turn phases `aim → flight → settle → aim`.
 - **Walking:** `walk()` / `stepCuke()` move 1px at a time, climb up to `MAX_CLIMB` px, hug descents, fall off ledges. Only when `grounded()`; no firing mid-fall. Guests send `{kind:'walk'}` and the host applies it.
-- **Cukes:** 4 per team, WA-scale sprites (`CUKE_SCALE=0.30` → ~17px; collision `BODY_R=9` like WA ~9×16). Face aim via `flipX`. Turn order R0→B0→R1→B1…
+- **Cukes:** 4 per team, 26×34 sprites at 1 texel = 1 world px, tentacle tips on the ground; walking circle `BODY_R=9`, plus a head hit point (`CUKE_HEAD`). Additive halo per cuke. Face aim via `flipX`. Turn order R0→B0→R1→B1…
 - **Projectile:** weapon sprites + trail Graphics. Lifetime cap; always `clearProjectile()` before nulling.
-- **Zoom/pan:** Neo Geo discrete steps; cinematic wide on fire / punch-in on boom.
+- **Zoom/pan:** Neo Geo–style nearest-neighbour zoom quantised to 1/16ths; buttons use coarse levels; wide on fire, punch-in on boom. `fitCanvas()` resizes the game view to the stage's shape — never CSS-stretch the canvas.
+- **Destruction / FX:** `carveCircle` throws 4px voxel cubes coloured from the painted terrain (they bounce, settle, fall again), chars the rim (`terrain.scorch`); `boomFx` does flash, shockwave, embers, shake (host and guest). Lighting is additive sprites/graphics, not the Lights pipeline.
 - **Net:** Host simulates; guest sends `input` / receives `snap`+`carve`. Host=team 0, guest=team 1.
 - **Debug hooks:** `window.__gamey`, `__cukes()`, `__explode(x,y)`, `__phase()`, `GameyNet`.
 
@@ -127,12 +128,8 @@ Pure, seeded, DOM-free module (`GameyTerrain.generate / paint`), so host and gue
 
 ## Changing art
 
-Regenerate sheets with a small script (Pillow) or edit PNGs in place:
-
-- Cucumber sheet: **frameWidth 48, frameHeight 56**, 4 frames horizontal  
-  `0 idle · 1 bob · 2 blink · 3 charge`
-- Torpedo: **16×10**, 3 frames  
-- After changing frames, keep `preload()` / `createAnims()` in sync in `game.js`.
+- Cucumbers: edit `tools/make-cukes.py`, run it from the repo root. 7 frames of 26×34: `0-3` idle, `4` blink, `5-6` charge. Keep `CUKE_W/H` and `createAnims()` in sync. Keep them **tall**, glowing, with tentacles (owner preference).
+- Torpedo: **16×10**, 3 frames
 
 ## Verify before you claim done
 

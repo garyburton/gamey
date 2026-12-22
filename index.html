@@ -88,7 +88,8 @@
       touch-action: none;
     }
     #game { width: 100%; height: 100%; }
-    #game canvas { display: block; width: 100% !important; height: 100% !important; touch-action: none; }
+    #game canvas { display: block; width: 100% !important; height: 100% !important; margin: 0 !important; touch-action: none; image-rendering: pixelated; }
+    #stage::after { content: ''; position: absolute; inset: 0; pointer-events: none; box-shadow: inset 0 0 70px 8px #010810aa; z-index: 1; }
     #stageHud {
       position: absolute; top: 8px; right: 8px; z-index: 4;
       display: flex; gap: 6px; align-items: center;
