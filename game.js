@@ -893,6 +893,7 @@
     placeCukes() {
       for (const c of this.cukes) {
         try { c.sprite?.destroy(); } catch (_) {}
+        try { c.label?.destroy(); } catch (_) {}
         this.clearLight(c.light);
         try { c.point?.destroy(); } catch (_) {}
       }
@@ -935,9 +936,17 @@
         const sy = this.surfaceY(s.x) - BODY_R - 1;
         const sprite = this.add.sprite(s.x, sy, s.sheet, 0).setDepth(10).setScale(CUKE_SCALE);
         sprite.play(s.idle);
+        const label = this.add.text(s.x, sy - BODY_R - 11, s.name, {
+          fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+          fontSize: '9px',
+          color: s.team === 0 ? '#ffc4c4' : '#c4e4ff',
+          stroke: '#0a1820',
+          strokeThickness: 3,
+          align: 'center',
+        }).setOrigin(0.5, 1).setDepth(12);
         const cuke = {
           x: s.x, y: sy, vx: 0, vy: 0, hp: 100, team: s.team, alive: true,
-          name: s.name, glow: s.glow, sprite, idle: s.idle, charge: s.charge,
+          name: s.name, glow: s.glow, sprite, label, idle: s.idle, charge: s.charge,
           light: null, point: null,
         };
         this.dropCuke(cuke);
@@ -953,6 +962,13 @@
       c.sprite.setPosition(c.x, c.y);
       c.sprite.setVisible(c.alive);
       c.sprite.setAlpha(c.alive ? 1 : 0);
+      if (c.label) {
+        c.label.setPosition(c.x, c.y - BODY_R - 11);
+        c.label.setVisible(c.alive);
+        const active = c === this.cukes[this.active] && this.phase === 'aim';
+        c.label.setColor(c.team === 0 ? (active ? '#ffe0e0' : '#ffc4c4') : (active ? '#e8f6ff' : '#c4e4ff'));
+        c.label.setAlpha(active ? 1 : 0.85);
+      }
       // Face aim when active, else face toward arena center
       if (c === this.cukes[this.active] && this.phase === 'aim') {
         c.sprite.setFlipX(Math.cos(this.aim) < 0);
@@ -1695,7 +1711,7 @@
     drawOverlay() {
       const g = this.aimGfx;
       g.clear();
-      // HP bars + names
+      // HP bars (names are Phaser Text labels above each cuke)
       for (const c of this.cukes) {
         if (!c.alive) continue;
         g.fillStyle(0x000000, 0.45);
