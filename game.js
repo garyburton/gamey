@@ -269,38 +269,42 @@
       const invW = 1 / W;
       const rnd = this.spawnRng((seed * 997) | 0);
 
-      // --- 1) Strong 1D heightfield: peaks + valleys ---
+      // --- 1) Strong 1D heightfield: dramatic peaks + troughs ---
       const raw = new Float32Array(W);
       for (let x = 0; x < W; x++) {
         const u = x + seed * 0.02;
-        // 2–4 large hills (big amplitude)
-        const big = Math.sin(u * 0.0055 + sx * 40) * 95
-          + Math.sin(u * 0.0028 + 1.7) * 70
-          + Math.sin(u * 0.009 + sy) * 35;
-        const mid = (fbm(u * 0.004 + 9) - 0.5) * 55;
-        const fine = (fbm(u * 0.011 + 21) - 0.5) * 18;
-        raw[x] = 210 + big + mid + fine;
+        // Large rolling hills (high amplitude)
+        const big = Math.sin(u * 0.0048 + sx * 40) * 130
+          + Math.sin(u * 0.0024 + 1.7) * 100
+          + Math.sin(u * 0.0075 + sy) * 55;
+        // Occasional sharper peaks (ridge-ish)
+        const ridge = Math.pow(Math.abs(Math.sin(u * 0.0033 + sx * 12)), 1.6);
+        const peaks = (0.55 - ridge) * 90; // high when ridge is near 0
+        const mid = (fbm(u * 0.0038 + 9) - 0.5) * 70;
+        const fine = (fbm(u * 0.01 + 21) - 0.5) * 16;
+        raw[x] = 230 + big + peaks + mid + fine;
       }
-      // Blur for smooth (non-feathery) skyline, keep large-scale variation
+      // Blur for smooth skyline — keep enough large-scale variation
       const heights = new Int16Array(W);
-      const mid = new Float32Array(W);
+      const midH = new Float32Array(W);
       for (let x = 0; x < W; x++) {
         let acc = 0, wsum = 0;
-        for (let k = -18; k <= 18; k++) {
+        for (let k = -14; k <= 14; k++) {
           const xx = Phaser.Math.Clamp(x + k, 0, W - 1);
-          const w = 1 / (1 + k * k * 0.035);
+          const w = 1 / (1 + k * k * 0.04);
           acc += raw[xx] * w; wsum += w;
         }
-        mid[x] = acc / wsum;
+        midH[x] = acc / wsum;
       }
       for (let x = 0; x < W; x++) {
         let acc = 0, wsum = 0;
-        for (let k = -6; k <= 6; k++) {
+        for (let k = -5; k <= 5; k++) {
           const xx = Phaser.Math.Clamp(x + k, 0, W - 1);
-          const w = 1 / (1 + k * k * 0.08);
-          acc += mid[xx] * w; wsum += w;
+          const w = 1 / (1 + k * k * 0.09);
+          acc += midH[xx] * w; wsum += w;
         }
-        heights[x] = Phaser.Math.Clamp((acc / wsum) | 0, 70, H - 55);
+        // Allow tall peaks (~55) and deep troughs near water (~H-48)
+        heights[x] = Phaser.Math.Clamp((acc / wsum) | 0, 55, H - 48);
       }
       // Kill 1px spikes
       for (let x = 1; x < W - 1; x++) {
