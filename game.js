@@ -144,22 +144,28 @@
       this.bubbleEmitter = this.add.particles(0, 0, 'bubble', {
         x: { min: 0, max: W },
         y: H + 10,
-        lifespan: 4000,
-        speedY: { min: -40, max: -12 },
-        speedX: { min: -10, max: 10 },
-        scale: { start: 0.35, end: 0.08 },
-        alpha: { start: 0.35, end: 0 },
-        frequency: 140,
+        lifespan: 5200,
+        speedY: { min: -48, max: -14 },
+        speedX: { min: -12, max: 12 },
+        scale: { start: 0.4, end: 0.06 },
+        alpha: { start: 0.28, end: 0 },
+        frequency: 90,
         tint: 0xa8e4ff,
-        advance: 2000,
+        advance: 2500,
       }).setDepth(5);
 
       this.cukeLights = [];
       this.waterGfx = this.add.graphics().setDepth(-1);
+      this.lifeGfx = this.add.graphics().setDepth(-0.5); // distant fish/plankton behind dirt
       this.floraGfx = this.add.graphics().setDepth(8);
+      this.bubbleGfx = this.add.graphics().setDepth(9); // cuke bubbles under units
       this.aimGfx = this.add.graphics().setDepth(20);
       this.fxGfx = this.add.graphics().setDepth(15);
       this.hudGfx = this.add.graphics().setDepth(30);
+      this.fish = [];
+      this.plankton = [];
+      this.cukeBubbles = [];
+
 
       this.input.addPointer(2);
       this.match = null;
@@ -555,6 +561,148 @@
           if (top >= H - 1) continue;
           g.fillRect(x, Math.max(0, top - 22), 4, 22);
         }
+      }
+    }
+
+    seedSeaLife() {
+      const rnd = this.spawnRng((this.terrainSeed || 1) + 77);
+      this.fish = [];
+      for (let i = 0; i < 8; i++) {
+        const dir = rnd() < 0.5 ? -1 : 1;
+        const kind = rnd() < 0.55 ? 'fish' : rnd() < 0.5 ? 'jelly' : 'ray';
+        this.fish.push({
+          x: rnd() * W,
+          y: 36 + rnd() * (H * 0.52),
+          vx: dir * (0.12 + rnd() * 0.32),
+          bob: 0.2 + rnd() * 0.45,
+          scale: kind === 'ray' ? 0.9 + rnd() * 0.7 : 0.45 + rnd() * 0.95,
+          kind,
+          phase: rnd() * Math.PI * 2,
+          alpha: 0.1 + rnd() * 0.14,
+          tint: kind === 'jelly' ? 0xb8d4ff : kind === 'ray' ? 0x6a90a8 : 0x7eb0c8,
+        });
+      }
+      this.plankton = [];
+      for (let i = 0; i < 110; i++) {
+        this.plankton.push({
+          x: rnd() * W,
+          y: rnd() * H,
+          s: 0.7 + rnd() * 2.2,
+          drift: 0.15 + rnd() * 0.55,
+          phase: rnd() * 12,
+          glow: rnd() < 0.18,
+        });
+      }
+      this.cukeBubbles = [];
+    }
+
+    updateSeaLife(dtScale) {
+      const cur = this.current || 0;
+      const t = this.t || 0;
+      for (const f of this.fish) {
+        f.x += (f.vx + cur * 18) * dtScale;
+        f.y += Math.sin(t * f.bob + f.phase) * 0.18 * dtScale;
+        if (f.x < -40) f.x = W + 40;
+        if (f.x > W + 40) f.x = -40;
+        if (f.y < 24) f.y = 24;
+        if (f.y > H * 0.72) f.y = H * 0.72;
+      }
+      for (const p of this.plankton) {
+        p.x += (cur * 28 * p.drift + Math.sin(t * 0.7 + p.phase) * 0.15) * dtScale;
+        p.y += (-0.08 * p.drift + Math.cos(t * 0.55 + p.phase) * 0.12) * dtScale;
+        if (p.x < -4) p.x = W + 4;
+        if (p.x > W + 4) p.x = -4;
+        if (p.y < -4) p.y = H + 4;
+        if (p.y > H + 4) p.y = -4;
+      }
+      // Occasional breath bubbles from cukes
+      for (const c of this.cukes) {
+        if (!c.alive) continue;
+        if (Math.random() < 0.035 * dtScale) {
+          this.cukeBubbles.push({
+            x: c.x + (Math.random() - 0.5) * 10,
+            y: c.y - BODY_R * 0.6,
+            vx: cur * 22 + (Math.random() - 0.5) * 0.6,
+            vy: -0.55 - Math.random() * 0.9,
+            r: 1 + Math.random() * 2.2,
+            life: 35 + (Math.random() * 55) | 0,
+            max: 0,
+          });
+          this.cukeBubbles[this.cukeBubbles.length - 1].max = this.cukeBubbles[this.cukeBubbles.length - 1].life;
+        }
+      }
+      for (const b of this.cukeBubbles) {
+        b.x += b.vx * dtScale;
+        b.y += b.vy * dtScale;
+        b.vx += cur * 0.4 * dtScale;
+        b.life -= dtScale;
+      }
+      this.cukeBubbles = this.cukeBubbles.filter((b) => b.life > 0 && b.y > -10);
+      if (this.cukeBubbles.length > 80) this.cukeBubbles.length = 80;
+    }
+
+    drawSeaLife() {
+      const g = this.lifeGfx;
+      if (!g) return;
+      g.clear();
+      const t = this.t || 0;
+      // Plankton / motes
+      for (const p of this.plankton) {
+        const twinkle = 0.5 + 0.5 * Math.sin(t * 2.4 + p.phase);
+        if (p.glow) {
+          g.fillStyle(0xc8fff0, 0.08 + twinkle * 0.12);
+          g.fillCircle(p.x, p.y, p.s * 1.6);
+          g.fillStyle(0xe8fff8, 0.2 + twinkle * 0.25);
+          g.fillCircle(p.x, p.y, p.s * 0.55);
+        } else {
+          g.fillStyle(0xb8dce8, 0.08 + twinkle * 0.1);
+          g.fillCircle(p.x, p.y, p.s * 0.7);
+        }
+      }
+      // Soft silhouette fish / jellies / rays (background, low detail)
+      for (const f of this.fish) {
+        const dir = f.vx >= 0 ? 1 : -1;
+        const s = f.scale;
+        g.fillStyle(f.tint, f.alpha);
+        if (f.kind === 'jelly') {
+          const pulse = 1 + 0.08 * Math.sin(t * 2 + f.phase);
+          g.fillEllipse(f.x, f.y, 10 * s * pulse, 7 * s);
+          g.fillStyle(f.tint, f.alpha * 0.55);
+          for (let i = -1; i <= 1; i++) {
+            const tx = f.x + i * 2.5 * s;
+            const sway = Math.sin(t * 3 + f.phase + i) * 2 * s;
+            g.fillTriangle(tx, f.y + 2 * s, tx - 1.2 * s, f.y + 14 * s + sway, tx + 1.2 * s, f.y + 14 * s - sway * 0.5);
+          }
+        } else if (f.kind === 'ray') {
+          const flap = 1 + 0.12 * Math.sin(t * 2.2 + f.phase);
+          g.fillEllipse(f.x, f.y, 22 * s * flap, 8 * s);
+          g.fillTriangle(
+            f.x - dir * 8 * s, f.y,
+            f.x - dir * 18 * s, f.y - 3 * s,
+            f.x - dir * 18 * s, f.y + 3 * s
+          );
+        } else {
+          // simple fish body + tail
+          g.fillEllipse(f.x, f.y, 12 * s, 6 * s);
+          g.fillTriangle(
+            f.x - dir * 6 * s, f.y,
+            f.x - dir * 14 * s, f.y - 5 * s,
+            f.x - dir * 14 * s, f.y + 5 * s
+          );
+          g.fillStyle(0xffffff, f.alpha * 0.35);
+          g.fillCircle(f.x + dir * 3.5 * s, f.y - 0.8 * s, 1.1 * s);
+        }
+      }
+
+      const bg = this.bubbleGfx;
+      if (!bg) return;
+      bg.clear();
+      for (const b of this.cukeBubbles) {
+        const a = Math.max(0, Math.min(1, b.life / (b.max || 40))) * 0.45;
+        bg.fillStyle(0xd8f4ff, a);
+        bg.fillCircle(b.x, b.y, b.r);
+        bg.fillStyle(0xffffff, a * 0.5);
+        bg.fillCircle(b.x - b.r * 0.25, b.y - b.r * 0.25, Math.max(0.5, b.r * 0.35));
       }
     }
 
@@ -1216,11 +1364,13 @@
       ui.banner.style.display = 'none';
       this.generateTerrain(seed ?? (Math.random() * 1e9));
       this.placeCukes();
+      this.seedSeaLife();
       this.newCurrent();
       this.phase = 'aim';
       this.clearProjectile();
       this.particles = [];
       this.debris = [];
+      this.cukeBubbles = [];
       this.power = 0;
       this.charging = false;
       ui.firePad.classList.remove('held');
@@ -1405,7 +1555,9 @@
             this.camFx.zoom = 1; this.camFx.follow = 0.2;
             if (this.turnReveal <= 0) this.focusCuke(true);
           }
+          this.updateSeaLife(dtScale);
           this.drawWater();
+          this.drawSeaLife();
           this.drawFlora();
           this.drawOverlay();
           this.updateCam(dt);
@@ -1466,7 +1618,9 @@
 
       for (const c of this.cukes) if (c.alive) this.syncCuke(c);
       this.updateCam(dt);
+      this.updateSeaLife(dtScale);
       this.drawWater();
+      this.drawSeaLife();
       this.drawFlora();
       this.drawOverlay();
       this.netSnap(false);
