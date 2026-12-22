@@ -57,7 +57,7 @@ Must be served over HTTP (module-free, but relative `assets/` need a server).
 - **Sim:** custom gravity / current / circle carve; turn phases `aim → flight → settle → aim`.
 - **Cukes:** Phaser sprites + anims `red-idle` / `red-charge` (and blue). Face aim via `flipX`.
 - **Projectile:** torpedo sprite; trail drawn in Graphics. Lifetime cap; always `clearProjectile()` before nulling.
-- **Zoom/pan:** Phaser camera + HTML `+`/`−`/⊡; pinch/wheel on `#game`.
+- **Zoom/pan:** Neo Geo–style **discrete** zoom steps (`×1`…`×3`); tap aim / drag pan / pinch+wheel/`+``−`. Cinematic cam: **zoom out on fire**, **punch-in on explode**, back to play zoom next turn.
 - **Debug hooks** (for agents / tests): `window.__gamey`, `__cukes()`, `__explode(x,y)`, `__phase()`.
 
 ## Hard pitfalls (do not reintroduce)

@@ -7,8 +7,28 @@
   const BODY_R = 14;
   const TURN_TIME = 30;
   const AIM_SPEED = 0.045;
-  const ZOOM_MIN = 1;
-  const ZOOM_MAX = 3.2;
+  // Neo Geo–style discrete scale steps (chunky pixel zoom, not smooth float)
+  const ZOOM_STEPS = [1, 1.25, 1.5, 1.75, 2, 2.5, 3];
+  const ZOOM_MIN = ZOOM_STEPS[0];
+  const ZOOM_MAX = ZOOM_STEPS[ZOOM_STEPS.length - 1];
+  const ZOOM_PLAY = 1.5;
+  const ZOOM_FLIGHT = 1;
+  const ZOOM_IMPACT = 2.5;
+
+  function snapZoom(z) {
+    let best = ZOOM_STEPS[0], bd = Infinity;
+    for (const s of ZOOM_STEPS) {
+      const d = Math.abs(s - z);
+      if (d < bd) { bd = d; best = s; }
+    }
+    return best;
+  }
+  function stepZoom(z, dir) {
+    const s = snapZoom(z);
+    let i = ZOOM_STEPS.indexOf(s);
+    if (i < 0) i = 0;
+    return ZOOM_STEPS[Phaser.Math.Clamp(i + dir, 0, ZOOM_STEPS.length - 1)];
+  }
 
   const WEAPONS = [
     { id: 'torpedo', name: 'Torpedo', sheet: 'torpedo', anim: 'torpedo-spin', scale: 1.6,
@@ -110,7 +130,9 @@
       // Skip Lights pipeline — it crushed the scene on mobile. Glow via pixels only.
       this.cameras.main.setBackgroundColor(0x1a4a66);
       this.cameras.main.setBounds(0, 0, W, H);
-      this.cameras.main.setZoom(1);
+      this.camZoomFloat = ZOOM_PLAY;
+      this.camFx = { mode: 'play', x: W / 2, y: H / 2, zoom: ZOOM_PLAY, follow: 0.2 };
+      this.cameras.main.setZoom(snapZoom(this.camZoomFloat));
 
       const pg = this.make.graphics({ add: false });
       pg.fillStyle(0xffffff, 1);
@@ -750,30 +772,72 @@
 
     clampCam() {
       const cam = this.cameras.main;
-      cam.setZoom(Phaser.Math.Clamp(cam.zoom, ZOOM_MIN, ZOOM_MAX));
-      const halfW = (W / 2) / cam.zoom;
-      const halfH = (H / 2) / cam.zoom;
+      this.camZoomFloat = Phaser.Math.Clamp(this.camZoomFloat ?? cam.zoom, ZOOM_MIN, ZOOM_MAX);
+      const z = snapZoom(this.camZoomFloat);
+      cam.setZoom(z);
+      const halfW = (W / 2) / z;
+      const halfH = (H / 2) / z;
       const mx = Phaser.Math.Clamp(cam.midPoint.x, halfW, W - halfW);
       const my = Phaser.Math.Clamp(cam.midPoint.y, halfH, H - halfH);
       cam.centerOn(mx, my);
-      ui.zoomLabel.textContent = `${Math.round(cam.zoom * 100)}%`;
+      ui.zoomLabel.textContent = Number.isInteger(z) ? `×${z}` : `×${z}`;
     }
 
     focusCuke(hard = false) {
       const c = this.cukes[this.active];
-      const cam = this.cameras.main;
-      if (!c || !c.alive) { cam.centerOn(W / 2, H / 2); if (hard) cam.setZoom(1); this.clampCam(); return; }
-      cam.centerOn(c.x, c.y);
-      if (hard) cam.setZoom(Math.max(1.35, cam.zoom));
+      this.camFx.mode = 'play';
+      if (!c || !c.alive) {
+        this.camFx.x = W / 2; this.camFx.y = H / 2;
+        if (hard) { this.camFx.zoom = ZOOM_PLAY; this.camZoomFloat = ZOOM_PLAY; }
+        this.cameras.main.centerOn(this.camFx.x, this.camFx.y);
+        this.clampCam();
+        return;
+      }
+      this.camFx.x = c.x; this.camFx.y = c.y;
+      this.camFx.zoom = hard ? ZOOM_PLAY : (this.camFx.zoom || ZOOM_PLAY);
+      if (hard) this.camZoomFloat = ZOOM_PLAY;
+      this.cameras.main.centerOn(c.x, c.y);
       this.clampCam();
     }
 
     setZoomAt(newZoom, worldX, worldY) {
-      const cam = this.cameras.main;
-      cam.setZoom(Phaser.Math.Clamp(newZoom, ZOOM_MIN, ZOOM_MAX));
-      cam.preRender();
-      cam.centerOn(worldX, worldY);
+      this.camFx.mode = 'play';
+      this.camFx.zoom = snapZoom(newZoom);
+      this.camZoomFloat = this.camFx.zoom;
+      this.camFx.x = worldX; this.camFx.y = worldY;
+      this.cameras.main.setZoom(this.camZoomFloat);
+      this.cameras.main.centerOn(worldX, worldY);
       this.clampCam();
+    }
+
+    /** Neo Geo stepped zoom + cinematic follow (wide on shot, punch-in on boom). */
+    updateCam(dt) {
+      const fx = this.camFx;
+      const cam = this.cameras.main;
+      if (fx.mode === 'flight' && this.projectile) {
+        fx.x = this.projectile.x;
+        fx.y = this.projectile.y;
+        fx.zoom = ZOOM_FLIGHT;
+        fx.follow = 0.14;
+      } else if (fx.mode === 'impact') {
+        fx.follow = 0.28;
+        fx.zoom = ZOOM_IMPACT;
+      } else if (fx.mode === 'stick' && this.projectile) {
+        fx.x = this.projectile.x;
+        fx.y = this.projectile.y;
+        fx.zoom = 1.75;
+        fx.follow = 0.16;
+      }
+
+      if (fx.mode !== 'play') {
+        const lx = Phaser.Math.Linear(cam.midPoint.x, fx.x, fx.follow);
+        const ly = Phaser.Math.Linear(cam.midPoint.y, fx.y, fx.follow);
+        cam.centerOn(lx, ly);
+        // Ease float zoom, display as discrete Neo Geo steps
+        const ease = 1 - Math.pow(0.0008, dt);
+        this.camZoomFloat = Phaser.Math.Linear(this.camZoomFloat, fx.zoom, Math.min(1, ease * 1.8));
+        this.clampCam();
+      }
     }
 
     nextTurn() {
@@ -845,6 +909,11 @@
       };
       this.power = 0; this.charging = false; ui.powerBar.style.display = 'none';
       this.phase = 'flight';
+      // Neo Geo cinema: pull out wide to watch the shot
+      this.camFx.mode = 'flight';
+      this.camFx.x = px; this.camFx.y = py;
+      this.camFx.zoom = ZOOM_FLIGHT;
+      this.camFx.follow = 0.2;
     }
 
     explode(x, y, radius = 28, damage = 45) {
@@ -867,7 +936,12 @@
         }
       }
       this.phase = 'settle';
-      this.settleTimer = 0.65;
+      this.settleTimer = 0.85;
+      // Punch zoom into the crater (Neo Geo impact beat)
+      this.camFx.mode = 'impact';
+      this.camFx.x = x; this.camFx.y = y;
+      this.camFx.zoom = ZOOM_IMPACT;
+      this.camFx.follow = 0.45;
       this.cameras.main.centerOn(x, y);
       this.clampCam();
     }
@@ -878,6 +952,9 @@
       p.vy = 0;
       if (p.sprite) p.sprite.setTint(0xffffff);
       if (p.fuse <= 0) p.fuse = 40;
+      this.camFx.mode = 'stick';
+      this.camFx.x = p.x; this.camFx.y = p.y;
+      this.camFx.zoom = 1.75;
     }
 
     updateProjectile(dtScale) {
@@ -891,11 +968,6 @@
           p.sprite.setPosition(p.x, p.y);
           p.sprite.setAlpha(0.55 + 0.45 * Math.abs(Math.sin(p.life * 0.35)));
         }
-        this.cameras.main.centerOn(
-          Phaser.Math.Linear(this.cameras.main.midPoint.x, p.x, 0.12),
-          Phaser.Math.Linear(this.cameras.main.midPoint.y, p.y, 0.12)
-        );
-        this.clampCam();
         if (p.fuse <= 0) this.explode(p.x, p.y, p.radius, p.damage);
         return;
       }
@@ -915,12 +987,6 @@
           if (p.weaponId === 'torpedo') p.sprite.setRotation(Math.atan2(p.vy, p.vx));
           else p.sprite.rotation += 0.15 * dtScale;
         }
-        this.cameras.main.centerOn(
-          Phaser.Math.Linear(this.cameras.main.midPoint.x, p.x, 0.18),
-          Phaser.Math.Linear(this.cameras.main.midPoint.y, p.y, 0.18)
-        );
-        this.clampCam();
-
         if (p.life > 260) { this.explode(p.x, p.y, Math.max(18, p.radius - 8), Math.max(20, p.damage - 15)); return; }
         if (p.x < -20 || p.x >= W + 20 || p.y >= H || p.y < -80) {
           this.explode(Phaser.Math.Clamp(p.x, 0, W - 1), Phaser.Math.Clamp(p.y, 0, H - 1), p.radius - 6, p.damage - 10);
@@ -960,6 +1026,7 @@
       const nx = c.x + dir * 6;
       if (!this.collides(c, nx, c.y)) {
         c.x = nx; this.syncCuke(c);
+        this.camFx.x = c.x; this.camFx.y = c.y;
         this.cameras.main.centerOn(c.x, c.y); this.clampCam();
       }
     }
@@ -1025,6 +1092,7 @@
       }
 
       for (const c of this.cukes) if (c.alive) this.syncCuke(c);
+      this.updateCam(dt);
       this.drawWater();
       this.drawFlora();
       this.drawOverlay();
@@ -1200,8 +1268,18 @@
     if (e.code === 'Digit2') withScene(s => s.setWeapon(1));
     if (e.code === 'Digit3') withScene(s => s.setWeapon(2));
     if (k === 'r') withScene(s => s.resetMatch());
-    if (k === '=' || k === '+') withScene(s => { s.cameras.main.setZoom(s.cameras.main.zoom * 1.15); s.clampCam(); });
-    if (k === '-' || k === '_') withScene(s => { s.cameras.main.setZoom(s.cameras.main.zoom / 1.15); s.clampCam(); });
+    if (k === '=' || k === '+') withScene(s => {
+      s.camFx.mode = 'play';
+      s.camFx.zoom = stepZoom(s.camZoomFloat, 1);
+      s.camZoomFloat = s.camFx.zoom;
+      s.clampCam();
+    });
+    if (k === '-' || k === '_') withScene(s => {
+      s.camFx.mode = 'play';
+      s.camFx.zoom = stepZoom(s.camZoomFloat, -1);
+      s.camZoomFloat = s.camFx.zoom;
+      s.clampCam();
+    });
     if (k === '0') withScene(s => s.focusCuke(true));
   });
   window.addEventListener('keyup', (e) => {
@@ -1251,8 +1329,11 @@
     if (pointers.size === 2 && pinchStart) {
       const [a, b] = pointerList();
       const dist = Math.max(1, Math.hypot(a.x - b.x, a.y - b.y));
-      const newZoom = pinchStart.zoom * (dist / pinchStart.dist);
-      cam.setZoom(Phaser.Math.Clamp(newZoom, ZOOM_MIN, ZOOM_MAX));
+      const newZoom = snapZoom(pinchStart.zoom * (dist / pinchStart.dist));
+      sceneRef.camFx.mode = 'play';
+      sceneRef.camFx.zoom = newZoom;
+      sceneRef.camZoomFloat = newZoom;
+      cam.setZoom(newZoom);
       const midX = (a.x + b.x) / 2, midY = (a.y + b.y) / 2;
       const gx = (midX - rect.left) * (W / rect.width);
       const gy = (midY - rect.top) * (H / rect.height);
@@ -1302,21 +1383,29 @@
     const gx = (e.clientX - rect.left) * (W / rect.width);
     const gy = (e.clientY - rect.top) * (H / rect.height);
     const before = sceneRef.cameras.main.getWorldPoint(gx, gy);
-    sceneRef.cameras.main.setZoom(Phaser.Math.Clamp(
-      sceneRef.cameras.main.zoom * (e.deltaY > 0 ? 1 / 1.12 : 1.12),
-      ZOOM_MIN, ZOOM_MAX
-    ));
+    sceneRef.camFx.mode = 'play';
+    sceneRef.camFx.zoom = stepZoom(sceneRef.camZoomFloat, e.deltaY > 0 ? -1 : 1);
+    sceneRef.camZoomFloat = sceneRef.camFx.zoom;
+    sceneRef.cameras.main.setZoom(sceneRef.camZoomFloat);
     const after = sceneRef.cameras.main.getWorldPoint(gx, gy);
-    sceneRef.cameras.main.scrollX += before.x - after.x;
-    sceneRef.cameras.main.scrollY += before.y - after.y;
+    sceneRef.cameras.main.centerOn(
+      sceneRef.cameras.main.midPoint.x + (before.x - after.x),
+      sceneRef.cameras.main.midPoint.y + (before.y - after.y)
+    );
     sceneRef.clampCam();
   }, { passive: false });
 
   document.getElementById('zoomIn').addEventListener('click', () => withScene(s => {
-    s.cameras.main.setZoom(s.cameras.main.zoom * 1.2); s.clampCam();
+    s.camFx.mode = 'play';
+    s.camFx.zoom = stepZoom(s.camZoomFloat, 1);
+    s.camZoomFloat = s.camFx.zoom;
+    s.clampCam();
   }));
   document.getElementById('zoomOut').addEventListener('click', () => withScene(s => {
-    s.cameras.main.setZoom(s.cameras.main.zoom / 1.2); s.clampCam();
+    s.camFx.mode = 'play';
+    s.camFx.zoom = stepZoom(s.camZoomFloat, -1);
+    s.camZoomFloat = s.camFx.zoom;
+    s.clampCam();
   }));
   document.getElementById('zoomReset').addEventListener('click', () => withScene(s => s.focusCuke(true)));
 
