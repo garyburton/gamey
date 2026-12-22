@@ -133,7 +133,7 @@
       this.terrainDirty = true;
       this.terrainKey = 'terrain';
       this.weaponIndex = 0;
-      this.mat = new Uint8Array(W * H); // 0 air, 1 sand, 2 rock, 3 coral, 4 shellbed
+      this.mat = new Uint8Array(W * H); // 0 air, 1 sand, 2 rock, 3 coral, 4 shellbed, 5 wood
       this.flora = [];
       this.debris = [];
       this.t = 0;
@@ -262,6 +262,7 @@
       this.terrainSeed = seed;
       this.mask.fill(0);
       this.mat.fill(0);
+      this._wreckProps = null;
       const sx = seed * 0.0017;
       const sy = seed * 0.0023 + 11.3;
       // Thin water line near bottom — not a thick border band
@@ -344,67 +345,78 @@
       }
 
       // --- 2) Selective caves: warped noise pockets, NOT a continuous band ---
-      // Higher Y frequency → caves break up vertically; require high threshold
-      // and stay below the surface with a solid roof.
       for (let x = 2; x < W - 2; x++) {
         const top = heights[x];
         const xRel = x * invW;
-        for (let y = top + 22; y < H - 30; y++) {
-          // Domain warp
+        for (let y = top + 18; y < H - 28; y++) {
           const wx = xRel + (fbm2(xRel * 1.6 + sx, y * 0.004 + sy) - 0.5) * 0.06;
           const wy = y * 0.0045 + (fbm2(xRel * 1.6 + sx + 4, y * 0.004 + sy) - 0.5) * 0.05;
-          // Anisotropic: stretch X, chop Y so we don't get one long horizontal void
-          const n = fbm2(wx * 4.2 + sx, wy * 7.5 + sy);
-          const n2 = fbm2(wx * 7.0 + sx + 11, wy * 11.0 + sy + 3);
+          const n = fbm2(wx * 4.0 + sx, wy * 7.8 + sy);
+          const n2 = fbm2(wx * 6.8 + sx + 11, wy * 11.2 + sy + 3);
           const cave = n * 0.65 + n2 * 0.35;
-          // Depth gate: fewer caves deep, none in seabed slab
           const depth = y - top;
-          if (depth < 22 || y > H - 40) continue;
-          // Localized pockets only (high bar avoids map-wide strips)
-          if (cave > 0.66 && n2 > 0.42) {
+          if (depth < 20 || y > H - 38) continue;
+          if (cave > 0.64 && n2 > 0.40) {
             this.setSolid(x, y, 0);
             this.mat[this.idx(x, y)] = 0;
           }
         }
       }
 
-      // --- 3) A few designed overhang undercuts (local, not full-width) ---
-      const nArches = 1 + (rnd() > 0.45 ? 1 : 0);
+      // --- 3) Chambers + short tunnels (local, not full-width) ---
+      const nChambers = 2 + (rnd() * 2) | 0;
+      for (let k = 0; k < nChambers; k++) {
+        const cx = (100 + rnd() * (W - 200)) | 0;
+        const top = heights[cx];
+        const cy = top + 28 + (rnd() * Math.max(20, H - top - 90)) | 0;
+        if (cy > H - 45) continue;
+        const rx = 14 + (rnd() * 18) | 0;
+        const ry = 9 + (rnd() * 12) | 0;
+        for (let y = cy - ry; y <= cy + ry; y++) {
+          for (let x = cx - rx; x <= cx + rx; x++) {
+            if (x < 3 || x >= W - 3 || y < 3 || y >= H - 22) continue;
+            const nx = (x - cx) / rx, ny = (y - cy) / ry;
+            if (nx * nx + ny * ny > 1) continue;
+            if (y < heights[x] + 12) continue; // keep roof
+            this.setSolid(x, y, 0);
+            this.mat[this.idx(x, y)] = 0;
+          }
+        }
+        // Short horizontal tunnel stub from chamber
+        if (rnd() > 0.35) {
+          const dir = rnd() > 0.5 ? 1 : -1;
+          const len = 18 + (rnd() * 28) | 0;
+          const ty = cy + ((rnd() - 0.5) * 8) | 0;
+          for (let t = 0; t < len; t++) {
+            const x = cx + dir * t;
+            if (x < 4 || x >= W - 4) break;
+            for (let dy = -4; dy <= 4; dy++) {
+              const y = ty + dy;
+              if (y < heights[x] + 12 || y >= H - 22) continue;
+              if (dy * dy + (t > len - 4 ? (t - (len - 4)) : 0) > 18) continue;
+              this.setSolid(x, y, 0);
+              this.mat[this.idx(x, y)] = 0;
+            }
+          }
+        }
+      }
+
+      // --- 4) Overhang undercut arches ---
+      const nArches = 2 + (rnd() > 0.5 ? 1 : 0);
       for (let k = 0; k < nArches; k++) {
         const cx = (120 + rnd() * (W - 240)) | 0;
         const top = heights[cx];
-        const rx = 26 + (rnd() * 22) | 0;
-        const ry = 12 + (rnd() * 10) | 0;
-        const cy = top + ry + 16;
+        const rx = 28 + (rnd() * 24) | 0;
+        const ry = 11 + (rnd() * 10) | 0;
+        const cy = top + ry + 14;
         for (let y = cy - ry; y <= cy + ry; y++) {
           for (let x = cx - rx; x <= cx + rx; x++) {
             if (x < 2 || x >= W - 2 || y < 2 || y >= H - 25) continue;
             const nx = (x - cx) / rx, ny = (y - cy) / ry;
             if (nx * nx + ny * ny > 1) continue;
-            // keep roof: don't carve above top+8
-            if (y < top + 10) continue;
+            if (y < top + 9) continue;
             this.setSolid(x, y, 0);
             this.mat[this.idx(x, y)] = 0;
-          }
-        }
-      }
-
-      // --- 4) Soft coral mounds on surface ---
-      for (let x = 8; x < W - 8; x += 4) {
-        const top = this.surfaceY(x);
-        if (top > H - 90 || top < 80) continue;
-        const bump = fbm2(x * 0.014 + sx, 0.35 + sy);
-        if (bump < 0.8) continue;
-        const hh = (3 + (bump - 0.8) * 26) | 0;
-        const half = (4 + bump * 4) | 0;
-        for (let dy = 1; dy <= hh; dy++) {
-          const t = 1 - dy / (hh + 1);
-          const spread = Math.max(1, (half * t * t) | 0);
-          for (let dx = -spread; dx <= spread; dx++) {
-            const xx = x + dx, yy = top - dy;
-            if (xx < 1 || xx >= W - 1 || yy < 1) continue;
-            this.setSolid(xx, yy, 1);
-            this.mat[this.idx(xx, yy)] = 3;
           }
         }
       }
@@ -494,15 +506,121 @@
         }
       }
 
+      this.placeCoralBeds(rnd, sx, sy);
+      this.placeWreck(rnd);
       this.placeFlora();
       this.paintTerrain();
+    }
+
+    placeCoralBeds(rnd, sx, sy) {
+      // Dense coral patches on shelves / troughs (after materials so they stick)
+      const nBeds = 3 + (rnd() * 3) | 0;
+      for (let b = 0; b < nBeds; b++) {
+        const cx = (80 + rnd() * (W - 160)) | 0;
+        const half = 28 + (rnd() * 40) | 0;
+        for (let x = cx - half; x <= cx + half; x++) {
+          if (x < 4 || x >= W - 4) continue;
+          const top = this.surfaceY(x);
+          if (top < 100 || top > H - 60) continue;
+          const fall = 1 - Math.abs(x - cx) / (half + 1);
+          if (fall < 0.15) continue;
+          if (fbm2(x * 0.03 + sx, b * 0.7 + sy) < 0.35 && fall < 0.7) continue;
+          // Surface crust + small mounds
+          for (let dy = 0; dy <= (2 + fall * 7) | 0; dy++) {
+            const y = top - dy;
+            if (y < 2) continue;
+            const spread = dy === 0 ? 0 : ((1 - dy / 9) * 3 * fall) | 0;
+            for (let dx = -spread; dx <= spread; dx++) {
+              const xx = x + dx;
+              if (xx < 2 || xx >= W - 2) continue;
+              this.setSolid(xx, y, 1);
+              this.mat[this.idx(xx, y)] = 3;
+            }
+          }
+          // Tint a little dirt under the bed as coral too
+          for (let dy = 0; dy < 6; dy++) {
+            const y = top + dy;
+            if (y >= H - 14 || !this.solid(x, y)) continue;
+            if (fbm2(x * 0.05, y * 0.05 + b) > 0.45) this.mat[this.idx(x, y)] = 3;
+          }
+        }
+      }
+      // Shell beds on gentler flats
+      for (let s = 0; s < 4; s++) {
+        const cx = (60 + rnd() * (W - 120)) | 0;
+        const half = 16 + (rnd() * 22) | 0;
+        for (let x = cx - half; x <= cx + half; x++) {
+          if (x < 4 || x >= W - 4) continue;
+          const top = this.surfaceY(x);
+          const slope = Math.abs(this.surfaceY(Math.max(0, x - 6)) - this.surfaceY(Math.min(W - 1, x + 6)));
+          if (slope > 10 || top < 120 || top > H - 70) continue;
+          for (let dy = 0; dy < 4; dy++) {
+            const y = top + dy;
+            if (!this.solid(x, y)) continue;
+            this.mat[this.idx(x, y)] = 4;
+          }
+        }
+      }
+    }
+
+    placeWreck(rnd) {
+      // One half-buried wreck: wood hull in the dirt + carved hold + flora props
+      const facing = rnd() > 0.5 ? 1 : -1;
+      const cx = (160 + rnd() * (W - 320)) | 0;
+      const top = this.surfaceY(cx);
+      // Prefer mid/low slopes so it reads as beached/buried
+      const bury = 2 + (rnd() * 8) | 0;
+      const cy = Math.min(H - 50, top + bury);
+      const len = 48 + (rnd() * 26) | 0;
+      const hullH = 16 + (rnd() * 8) | 0;
+      // Wood rim + fill
+      for (let t = -len; t <= len; t++) {
+        const x = cx + t;
+        if (x < 6 || x >= W - 6) continue;
+        const edge = 1 - Math.abs(t) / (len + 1);
+        if (edge < 0.08) continue;
+        const localH = (hullH * Math.sqrt(Math.max(0, edge))) | 0;
+        for (let dy = -localH; dy <= (localH * 0.45) | 0; dy++) {
+          const y = cy + dy;
+          if (y < 4 || y >= H - 14) continue;
+          // Hull shell (thicker at keel)
+          const isShell = dy >= localH - 2 || dy <= -localH + 2
+            || Math.abs(t) > len - 4
+            || (dy > 0 && (dy + Math.abs(t) * 0.08) > localH * 0.2);
+          if (isShell) {
+            this.setSolid(x, y, 1);
+            this.mat[this.idx(x, y)] = 5; // wood
+          } else if (dy < 0) {
+            // Hollow hold
+            this.setSolid(x, y, 0);
+            this.mat[this.idx(x, y)] = 0;
+          }
+        }
+      }
+      // Broken mast stump (solid wood sticking up)
+      const mastX = cx + facing * ((rnd() * 12) | 0);
+      const mastTop = this.surfaceY(mastX);
+      for (let dy = 1; dy <= 26 + (rnd() * 12) | 0; dy++) {
+        const y = mastTop - dy;
+        if (y < 4) break;
+        for (let dx = -1; dx <= 1; dx++) {
+          this.setSolid(mastX + dx, y, 1);
+          this.mat[this.idx(mastX + dx, y)] = 5;
+        }
+      }
+      // Flora props: ribs / bow / broken spar (drawn each frame)
+      this._wreckProps = {
+        x: cx, y: cy, len, facing, hullH,
+        lean: (rnd() - 0.5) * 0.35,
+        spar: 20 + (rnd() * 16) | 0,
+      };
     }
 
     placeFlora() {
       this.flora = [];
       const seed = this.terrainSeed;
       // Clump centers with gaps — not a comb of thin verticals every N px
-      for (let c = 0; c < 10; c++) {
+      for (let c = 0; c < 14; c++) {
         const cx = (40 + noise1(seed + c * 7.7) * (W - 80)) | 0;
         if (Math.abs(cx - 140) < 28 || Math.abs(cx - (W - 140)) < 28) continue;
         const cy = this.surfaceY(cx);
@@ -524,26 +642,39 @@
           });
         }
       }
-      // Anemone clusters on coral
-      for (let x = 24; x < W - 24; x += 18) {
+      // Anemone + fan coral on coral beds
+      for (let x = 18; x < W - 18; x += 10) {
         const y = this.surfaceY(x);
-        if (this.mat[this.idx(x, y)] !== 3) continue;
-        if (noise1(x * 0.15 + seed) < 0.4) continue;
+        if (this.mat[this.idx(x, Math.min(H - 1, y))] !== 3
+          && this.mat[this.idx(x, Math.min(H - 1, y + 1))] !== 3) continue;
         if (Math.abs(x - 140) < 24 || Math.abs(x - (W - 140)) < 24) continue;
-        this.flora.push({
-          kind: 'anemone', x, y,
-          h: 12 + (noise1(x) * 10) | 0,
-          phase: noise1(x * 0.9) * Math.PI * 2,
-          hue: noise1(x + 3) > 0.5 ? 0 : 1,
-        });
+        const n = noise1(x * 0.15 + seed);
+        if (n > 0.55) {
+          this.flora.push({
+            kind: 'anemone', x, y,
+            h: 12 + (noise1(x) * 12) | 0,
+            phase: noise1(x * 0.9) * Math.PI * 2,
+            hue: noise1(x + 3) > 0.5 ? 0 : 1,
+          });
+        } else if (n > 0.28) {
+          this.flora.push({
+            kind: 'fan', x, y,
+            h: 14 + (noise1(x * 1.1) * 16) | 0,
+            phase: noise1(x * 0.7) * Math.PI * 2,
+            hue: noise1(x + 5) > 0.5 ? 0 : 1,
+            wide: 10 + noise1(x * 2) * 10,
+          });
+        }
       }
-      // Sparse shells on flats
-      for (let x = 30; x < W - 30; x += 22) {
-        if (noise1(x * 0.11 + seed) < 0.55) continue;
+      // Sparse shells on flats / shell beds
+      for (let x = 30; x < W - 30; x += 16) {
+        if (noise1(x * 0.11 + seed) < 0.42) continue;
         if (Math.abs(x - 140) < 24 || Math.abs(x - (W - 140)) < 24) continue;
         const y = this.surfaceY(x);
         const left = this.surfaceY(x - 8), right = this.surfaceY(x + 8);
-        if (Math.abs(left - right) > 8) continue; // only gentle slopes
+        const onShell = this.mat[this.idx(x, Math.min(H - 1, y))] === 4
+          || this.mat[this.idx(x, Math.min(H - 1, y + 1))] === 4;
+        if (!onShell && Math.abs(left - right) > 8) continue;
         this.flora.push({
           kind: 'shell', x: x + (noise1(x) * 6 - 3), y,
           phase: noise1(x) * Math.PI, size: 4 + (noise1(x * 1.3) * 5) | 0,
@@ -590,6 +721,10 @@
       }
       if (m === 4) { // shell bed
         return [(210 - depth * 20) | 0, (190 - depth * 20) | 0, (160 - depth * 10) | 0];
+      }
+      if (m === 5) { // wreck wood
+        const warm = 96 + n * 28 - depth * 18;
+        return [(warm + 38) | 0, (warm + 8) | 0, (warm - 25) | 0];
       }
       // Sand: mostly flat tone + soft 2D mottling (no layered stripe bands)
       const base = 168 - depth * 28 + (n - 0.5) * 18;
@@ -1880,6 +2015,38 @@
           g.lineStyle(1, 0xd4b48a, 0.7);
           g.beginPath();
           g.arc(f.x, f.y - 1, f.size * 0.45, Math.PI * 0.15, Math.PI * 0.85, false);
+          g.strokePath();
+        } else if (f.kind === 'fan') {
+          const cols = f.hue ? [0xff6a9e, 0xffb8d4] : [0x5ad0c8, 0xb0fff0];
+          const sway = cur * 18 + Math.sin(this.t * 1.6 + f.phase) * (2 + Math.abs(cur) * 10);
+          g.lineStyle(1.6, cols[0], 0.75);
+          for (let k = -4; k <= 4; k++) {
+            const t = k / 4;
+            const tx = f.x + t * f.wide + sway * (0.3 + Math.abs(t) * 0.4);
+            const ty = f.y - f.h * (0.55 + (1 - Math.abs(t)) * 0.45);
+            g.beginPath(); g.moveTo(f.x, f.y); g.lineTo(tx, ty); g.strokePath();
+            g.fillStyle(cols[1], 0.55);
+            g.fillCircle(tx, ty, 1.6);
+          }
+          g.fillStyle(0x4a3060, 0.85);
+          g.fillCircle(f.x, f.y, 2.4);
+        }
+      }
+      // Broken spar / bow detail for wreck (wood is in the mask)
+      const w = this._wreckProps;
+      if (w) {
+        const sway = Math.sin(this.t * 0.7 + w.lean) * 1.5;
+        g.lineStyle(3.2, 0x6a4028, 0.92);
+        g.beginPath();
+        g.moveTo(w.x - w.facing * 8, w.y - w.hullH + 2);
+        g.lineTo(w.x + w.facing * (w.spar * 0.6) + sway, w.y - w.hullH - w.spar * 0.35);
+        g.strokePath();
+        g.lineStyle(2, 0x8a5a38, 0.7);
+        for (let i = -2; i <= 2; i++) {
+          const bx = w.x + i * 10;
+          g.beginPath();
+          g.moveTo(bx, w.y - 2);
+          g.lineTo(bx + w.facing * 4, w.y - w.hullH + 4);
           g.strokePath();
         }
       }
