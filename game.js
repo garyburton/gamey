@@ -568,30 +568,31 @@
     seedSeaLife() {
       const rnd = this.spawnRng((this.terrainSeed || 1) + 77);
       this.fish = [];
-      for (let i = 0; i < 8; i++) {
+      // Kept smaller than cukes (~17px) so they read as distant background
+      for (let i = 0; i < 10; i++) {
         const dir = rnd() < 0.5 ? -1 : 1;
         const kind = rnd() < 0.55 ? 'fish' : rnd() < 0.5 ? 'jelly' : 'ray';
         this.fish.push({
           x: rnd() * W,
           y: 36 + rnd() * (H * 0.52),
-          vx: dir * (0.12 + rnd() * 0.32),
+          vx: dir * (0.1 + rnd() * 0.28),
           bob: 0.2 + rnd() * 0.45,
-          scale: kind === 'ray' ? 0.9 + rnd() * 0.7 : 0.45 + rnd() * 0.95,
+          scale: kind === 'ray' ? 0.4 + rnd() * 0.35 : 0.2 + rnd() * 0.4,
           kind,
           phase: rnd() * Math.PI * 2,
-          alpha: 0.1 + rnd() * 0.14,
+          alpha: 0.06 + rnd() * 0.09,
           tint: kind === 'jelly' ? 0xb8d4ff : kind === 'ray' ? 0x6a90a8 : 0x7eb0c8,
         });
       }
       this.plankton = [];
-      for (let i = 0; i < 110; i++) {
+      for (let i = 0; i < 120; i++) {
         this.plankton.push({
           x: rnd() * W,
           y: rnd() * H,
-          s: 0.7 + rnd() * 2.2,
+          s: 0.35 + rnd() * 1.1,
           drift: 0.15 + rnd() * 0.55,
           phase: rnd() * 12,
-          glow: rnd() < 0.18,
+          glow: rnd() < 0.16,
         });
       }
       this.cukeBubbles = [];
@@ -621,11 +622,11 @@
         if (!c.alive) continue;
         if (Math.random() < 0.035 * dtScale) {
           this.cukeBubbles.push({
-            x: c.x + (Math.random() - 0.5) * 10,
+            x: c.x + (Math.random() - 0.5) * 6,
             y: c.y - BODY_R * 0.6,
             vx: cur * 22 + (Math.random() - 0.5) * 0.6,
             vy: -0.55 - Math.random() * 0.9,
-            r: 1 + Math.random() * 2.2,
+            r: 0.55 + Math.random() * 1.15,
             life: 35 + (Math.random() * 55) | 0,
             max: 0,
           });
