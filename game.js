@@ -4,7 +4,8 @@
   const H = 540;
   const GRAVITY = 0.16;
   const MAX_POWER = 14;
-  const BODY_R = 14;
+  const BODY_R = 9; // ~WA coffin (9×16); was 14 with oversized sprites
+  const CUKE_SCALE = 0.30; // sheet 48×56 → ~17px tall (~3.1% of 540; ~4.7% at ZOOM_PLAY 1.5)
   const TURN_TIME = 30;
   const AIM_SPEED = 0.045;
   // Neo Geo–style discrete scale steps (chunky pixel zoom, not smooth float)
@@ -932,7 +933,7 @@
       }
       for (const s of order) {
         const sy = this.surfaceY(s.x) - BODY_R - 1;
-        const sprite = this.add.sprite(s.x, sy, s.sheet, 0).setDepth(10).setScale(0.55);
+        const sprite = this.add.sprite(s.x, sy, s.sheet, 0).setDepth(10).setScale(CUKE_SCALE);
         sprite.play(s.idle);
         const cuke = {
           x: s.x, y: sy, vx: 0, vy: 0, hp: 100, team: s.team, alive: true,
@@ -1698,10 +1699,10 @@
       for (const c of this.cukes) {
         if (!c.alive) continue;
         g.fillStyle(0x000000, 0.45);
-        g.fillRect(c.x - 10, c.y - BODY_R - 10, 20, 3);
+        g.fillRect(c.x - 7, c.y - BODY_R - 8, 14, 2);
         const col = c.hp > 40 ? 0x3dd68c : c.hp > 20 ? 0xf0c14b : 0xff5a5f;
         g.fillStyle(col, 1);
-        g.fillRect(c.x - 10, c.y - BODY_R - 10, 20 * (c.hp / 100), 3);
+        g.fillRect(c.x - 7, c.y - BODY_R - 8, 14 * (c.hp / 100), 2);
       }
 
       if (this.phase === 'aim' && this.cukes[this.active]?.alive) {

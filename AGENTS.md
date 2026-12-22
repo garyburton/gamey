@@ -57,7 +57,7 @@ Must be served over HTTP (module-free, but relative `assets/` need a server).
 
 - **Terrain:** `Uint8Array` mask + `paintTerrain()` uploads a canvas texture each carve.
 - **Sim:** custom gravity / current / circle carve; turn phases `aim → flight → settle → aim`.
-- **Cukes:** 4 per team, Worms-scale sprites (`0.55×`). Face aim via `flipX`. Turn order R0→B0→R1→B1…
+- **Cukes:** 4 per team, WA-scale sprites (`CUKE_SCALE=0.30` → ~17px; collision `BODY_R=9` like WA ~9×16). Face aim via `flipX`. Turn order R0→B0→R1→B1…
 - **Projectile:** weapon sprites + trail Graphics. Lifetime cap; always `clearProjectile()` before nulling.
 - **Zoom/pan:** Neo Geo discrete steps; cinematic wide on fire / punch-in on boom.
 - **Net:** Host simulates; guest sends `input` / receives `snap`+`carve`. Host=team 0, guest=team 1.
