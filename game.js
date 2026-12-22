@@ -171,7 +171,7 @@
       this.cukeLights = [];
       this.waterGfx = this.add.graphics().setDepth(-1);
       this.waterOverlay = this.add.graphics().setDepth(6);
-      this.waterY = H - 36;
+      this.waterY = H - 14;
       this.lifeGfx = this.add.graphics().setDepth(-0.5); // distant fish/plankton behind dirt
       this.floraGfx = this.add.graphics().setDepth(8);
       this.bubbleGfx = this.add.graphics().setDepth(9); // cuke bubbles under units
@@ -257,94 +257,118 @@
     }
 
     generateTerrain(seed = Math.random() * 1e6) {
-      // Fractal density (Fietkau-style) + smoothed skyline. Dirt goes to the
-      // canvas bottom — water is a visual/gameplay overlay, not a blank strip.
+      // Heightfield silhouette (big hills) + selective fractal caves.
+      // Avoids map-wide horizontal air bands from pure density fields.
       this.terrainSeed = seed;
       this.mask.fill(0);
       this.mat.fill(0);
       const sx = seed * 0.0017;
       const sy = seed * 0.0023 + 11.3;
-      this.waterY = H - 36;
+      // Thin water line near bottom — not a thick border band
+      this.waterY = H - 14;
       const invW = 1 / W;
+      const rnd = this.spawnRng((seed * 997) | 0);
 
+      // --- 1) Strong 1D heightfield: peaks + valleys ---
+      const raw = new Float32Array(W);
       for (let x = 0; x < W; x++) {
+        const u = x + seed * 0.02;
+        // 2–4 large hills (big amplitude)
+        const big = Math.sin(u * 0.0055 + sx * 40) * 95
+          + Math.sin(u * 0.0028 + 1.7) * 70
+          + Math.sin(u * 0.009 + sy) * 35;
+        const mid = (fbm(u * 0.004 + 9) - 0.5) * 55;
+        const fine = (fbm(u * 0.011 + 21) - 0.5) * 18;
+        raw[x] = 210 + big + mid + fine;
+      }
+      // Blur for smooth (non-feathery) skyline, keep large-scale variation
+      const heights = new Int16Array(W);
+      const mid = new Float32Array(W);
+      for (let x = 0; x < W; x++) {
+        let acc = 0, wsum = 0;
+        for (let k = -18; k <= 18; k++) {
+          const xx = Phaser.Math.Clamp(x + k, 0, W - 1);
+          const w = 1 / (1 + k * k * 0.035);
+          acc += raw[xx] * w; wsum += w;
+        }
+        mid[x] = acc / wsum;
+      }
+      for (let x = 0; x < W; x++) {
+        let acc = 0, wsum = 0;
+        for (let k = -6; k <= 6; k++) {
+          const xx = Phaser.Math.Clamp(x + k, 0, W - 1);
+          const w = 1 / (1 + k * k * 0.08);
+          acc += mid[xx] * w; wsum += w;
+        }
+        heights[x] = Phaser.Math.Clamp((acc / wsum) | 0, 70, H - 55);
+      }
+      // Kill 1px spikes
+      for (let x = 1; x < W - 1; x++) {
+        if (heights[x] !== heights[x - 1] && heights[x] !== heights[x + 1]
+          && heights[x - 1] === heights[x + 1]) heights[x] = heights[x - 1];
+      }
+
+      // Fill solid from surface to canvas bottom (no empty bottom border)
+      for (let x = 0; x < W; x++) {
+        for (let y = heights[x]; y < H; y++) this.setSolid(x, y, 1);
+      }
+
+      // --- 2) Selective caves: warped noise pockets, NOT a continuous band ---
+      // Higher Y frequency → caves break up vertically; require high threshold
+      // and stay below the surface with a solid roof.
+      for (let x = 2; x < W - 2; x++) {
+        const top = heights[x];
         const xRel = x * invW;
-        for (let y = 0; y < H; y++) {
-          // Domain warp — mild so the surface doesn't fray
-          const warpAmp = 0.045;
-          const wx = xRel + (fbm2(xRel * 1.8 + sx, y * invW * 1.8 + sy) - 0.5) * warpAmp;
-          const wy = y * invW + (fbm2(xRel * 1.8 + sx + 5.1, y * invW * 1.8 + sy + 3.7) - 0.5) * warpAmp;
-
-          // Prefer lower frequencies near the eventual surface (less feather)
-          const freq = 2.85;
-          const n1 = fbm2(wx * freq + sx, wy * freq * 1.15 + sy);
-          const n2 = fbm2(wx * freq * 1.7 + sx + 19, wy * freq * 1.9 + sy + 7);
-          const noise = n1 * 0.82 + n2 * 0.18; // less high-freq foam
-
-          const hills = fbm(xRel * 2.4 + sx * 0.7) * 0.55
-            + fbm(xRel * 4.6 + sx + 3) * 0.22
-            + Math.sin(xRel * Math.PI * 2.0 + sx) * 0.12;
-
-          const fade = 0.44;
-          const yNorm = y / (H - 1);
-          const value = fade * yNorm
-            + (1 - fade) * noise
-            + (hills - 0.45) * 0.3;
-
-          const threshold = 0.455;
-          if (value >= threshold) this.setSolid(x, y, 1);
-        }
-      }
-
-      // Seabed slab to the very bottom — no empty strip under the map
-      for (let x = 0; x < W; x++) {
-        const floorTop = H - 28 - ((fbm(x * 0.008 + sx) - 0.5) * 8) | 0;
-        for (let y = floorTop; y < H; y++) this.setSolid(x, y, 1);
-      }
-
-      // --- Smooth feathery skyline: blur surfaceY, then shave/fill ---
-      const rawTop = new Int16Array(W);
-      for (let x = 0; x < W; x++) rawTop[x] = this.surfaceY(x);
-      const smoothTop = new Int16Array(W);
-      for (let pass = 0; pass < 3; pass++) {
-        const src = pass === 0 ? rawTop : smoothTop.slice();
-        for (let x = 0; x < W; x++) {
-          let acc = 0, wsum = 0;
-          for (let k = -14; k <= 14; k++) {
-            const xx = Phaser.Math.Clamp(x + k, 0, W - 1);
-            const w = 1 / (1 + k * k * 0.04);
-            acc += src[xx] * w; wsum += w;
+        for (let y = top + 22; y < H - 30; y++) {
+          // Domain warp
+          const wx = xRel + (fbm2(xRel * 1.6 + sx, y * 0.004 + sy) - 0.5) * 0.06;
+          const wy = y * 0.0045 + (fbm2(xRel * 1.6 + sx + 4, y * 0.004 + sy) - 0.5) * 0.05;
+          // Anisotropic: stretch X, chop Y so we don't get one long horizontal void
+          const n = fbm2(wx * 4.2 + sx, wy * 7.5 + sy);
+          const n2 = fbm2(wx * 7.0 + sx + 11, wy * 11.0 + sy + 3);
+          const cave = n * 0.65 + n2 * 0.35;
+          // Depth gate: fewer caves deep, none in seabed slab
+          const depth = y - top;
+          if (depth < 22 || y > H - 40) continue;
+          // Localized pockets only (high bar avoids map-wide strips)
+          if (cave > 0.66 && n2 > 0.42) {
+            this.setSolid(x, y, 0);
+            this.mat[this.idx(x, y)] = 0;
           }
-          smoothTop[x] = (acc / wsum) | 0;
-        }
-      }
-      for (let x = 0; x < W; x++) {
-        const target = Phaser.Math.Clamp(smoothTop[x], 70, H - 30);
-        // Clear feathery peaks above smoothed skyline (surface only)
-        for (let y = 0; y < target; y++) {
-          if (!this.solid(x, y)) continue;
-          // Keep only if this pixel is part of a cave roof (solid with solid above-left/right deep)
-          // Simple rule: anything above skyline that has air somewhere above in column is peak → clear
-          this.setSolid(x, y, 0);
-          this.mat[this.idx(x, y)] = 0;
-        }
-        // Fill divots down to skyline until we hit existing solid mass
-        for (let y = target; y < Math.min(H, target + 48); y++) {
-          if (this.solid(x, y)) break;
-          this.setSolid(x, y, 1);
         }
       }
 
-      // Soft coral mounds (smooth lobes, no noisy tips)
-      for (let x = 6; x < W - 6; x += 3) {
+      // --- 3) A few designed overhang undercuts (local, not full-width) ---
+      const nArches = 1 + (rnd() > 0.45 ? 1 : 0);
+      for (let k = 0; k < nArches; k++) {
+        const cx = (120 + rnd() * (W - 240)) | 0;
+        const top = heights[cx];
+        const rx = 26 + (rnd() * 22) | 0;
+        const ry = 12 + (rnd() * 10) | 0;
+        const cy = top + ry + 16;
+        for (let y = cy - ry; y <= cy + ry; y++) {
+          for (let x = cx - rx; x <= cx + rx; x++) {
+            if (x < 2 || x >= W - 2 || y < 2 || y >= H - 25) continue;
+            const nx = (x - cx) / rx, ny = (y - cy) / ry;
+            if (nx * nx + ny * ny > 1) continue;
+            // keep roof: don't carve above top+8
+            if (y < top + 10) continue;
+            this.setSolid(x, y, 0);
+            this.mat[this.idx(x, y)] = 0;
+          }
+        }
+      }
+
+      // --- 4) Soft coral mounds on surface ---
+      for (let x = 8; x < W - 8; x += 4) {
         const top = this.surfaceY(x);
-        if (top > H - 80 || top < 90) continue;
-        const bump = fbm2(x * 0.015 + sx, 0.4 + sy);
-        if (bump < 0.78) continue;
-        const h = (3 + (bump - 0.78) * 28) | 0;
-        const half = (4 + bump * 5) | 0;
-        for (let dy = 1; dy <= h; dy++) {
-          const t = 1 - dy / (h + 1);
+        if (top > H - 90 || top < 80) continue;
+        const bump = fbm2(x * 0.014 + sx, 0.35 + sy);
+        if (bump < 0.8) continue;
+        const hh = (3 + (bump - 0.8) * 26) | 0;
+        const half = (4 + bump * 4) | 0;
+        for (let dy = 1; dy <= hh; dy++) {
+          const t = 1 - dy / (hh + 1);
           const spread = Math.max(1, (half * t * t) | 0);
           for (let dx = -spread; dx <= spread; dx++) {
             const xx = x + dx, yy = top - dy;
@@ -355,34 +379,33 @@
         }
       }
 
-      // Morphological close (fill notches) then open (kill hairs) — rounds feathers
+      // Morph: fill pinholes, kill hairs (keeps surface smooth)
       const scratch = new Uint8Array(W * H);
-      const morph = (src, mode) => {
-        scratch.fill(0);
+      for (let pass = 0; pass < 2; pass++) {
+        scratch.set(this.mask); // keep edges / seabed — don't zero the border
         for (let x = 1; x < W - 1; x++) {
           for (let y = 1; y < H - 1; y++) {
             let n = 0;
             for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
-              if (src[(y + dy) * W + (x + dx)]) n++;
+              if (this.mask[(y + dy) * W + (x + dx)]) n++;
             }
             const i = y * W + x;
-            if (mode === 'close') scratch[i] = n >= 5 ? 1 : src[i]; // dilate-ish fill
-            else scratch[i] = (src[i] && n >= 4) ? 1 : 0; // erode thin bits
+            if (this.mask[i] && n <= 3) scratch[i] = 0;
+            else if (!this.mask[i] && n >= 7) scratch[i] = 1;
           }
         }
-        src.set(scratch);
-      };
-      morph(this.mask, 'close');
-      morph(this.mask, 'close');
-      morph(this.mask, 'open');
+        this.mask.set(scratch);
+      }
 
-      // Second light skyline pass after morph
-      for (let x = 1; x < W - 1; x++) {
+      // Light skyline blend (anti-feather) without flattening hills
+      for (let x = 2; x < W - 2; x++) {
         const t = this.surfaceY(x);
-        const avg = ((this.surfaceY(x - 1) + t + this.surfaceY(x + 1)) / 3) | 0;
-        if (t < avg - 1) {
+        const avg = ((this.surfaceY(x - 2) + this.surfaceY(x - 1) + t
+          + this.surfaceY(x + 1) + this.surfaceY(x + 2)) / 5) | 0;
+        if (Math.abs(t - avg) <= 2) continue;
+        if (t < avg) {
           for (let y = t; y < avg; y++) this.setSolid(x, y, 1);
-        } else if (t > avg + 2) {
+        } else {
           for (let y = avg; y < t; y++) {
             this.setSolid(x, y, 0);
             this.mat[this.idx(x, y)] = 0;
@@ -392,7 +415,6 @@
 
       // Cull tiny floaters
       const seen = new Uint8Array(W * H);
-      const minKeep = 220;
       for (let y = 0; y < H; y++) {
         for (let x = 0; x < W; x++) {
           const start = this.idx(x, y);
@@ -404,22 +426,25 @@
           while (stack.length) {
             const i = stack.pop();
             const cx = i % W, cy = (i / W) | 0;
-            if (cy >= H - 24) touchesFloor = true;
+            if (cy >= H - 16) touchesFloor = true;
             for (let k = 0; k < 4; k++) {
               const nx = cx + (k === 0 ? -1 : k === 1 ? 1 : 0);
               const ny = cy + (k === 2 ? -1 : k === 3 ? 1 : 0);
               if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue;
               const j = this.idx(nx, ny);
               if (!this.mask[j] || seen[j]) continue;
-              seen[j] = 1;
-              stack.push(j);
-              cells.push(j);
+              seen[j] = 1; stack.push(j); cells.push(j);
             }
           }
-          if (!touchesFloor && cells.length < minKeep) {
+          if (!touchesFloor && cells.length < 260) {
             for (const i of cells) { this.mask[i] = 0; this.mat[i] = 0; }
           }
         }
+      }
+
+      // Guarantee no bottom border gap after morph/cull
+      for (let x = 0; x < W; x++) {
+        for (let y = H - 12; y < H; y++) this.setSolid(x, y, 1);
       }
 
       // Materials
@@ -434,7 +459,6 @@
           if (depth > 28 && strata > 0.6) m = 2;
           if (depth > 55 && strata > 0.74) m = 2;
           if (depth < 5 && strata > 0.9) m = 4;
-          // Underwater dirt slightly rockier
           if (y >= this.waterY && m === 1 && strata > 0.5) m = 2;
           this.mat[this.idx(x, y)] = m;
         }
@@ -608,7 +632,7 @@
           r = Math.min(255, r + 12); g = Math.min(255, g + 8);
         }
         // Underwater dirt — cool tint (water overlays on top too)
-        if (y >= (this.waterY || H - 36)) {
+        if (y >= (this.waterY || H - 14)) {
           r = (r * 0.55 + 30) | 0;
           g = (g * 0.65 + 55) | 0;
           b = (b * 0.55 + 90) | 0;
@@ -670,19 +694,19 @@
           g.fillRect(x, Math.max(0, top - 22), 4, 22);
         }
       }
-      // Front water band — dirt fills to canvas bottom; this is the water line (not a blank strip)
+      // Thin water line near bottom — no thick border band
       const o = this.waterOverlay;
       if (o) {
         o.clear();
-        const wy = this.waterY || H - 36;
-        o.fillStyle(0x0a3a58, 0.32);
+        const wy = this.waterY || H - 14;
+        o.fillStyle(0x0a3a58, 0.18);
         o.fillRect(0, wy, W, H - wy);
-        o.fillStyle(0x7ecfff, 0.22);
-        o.fillRect(0, wy, W, 3);
-        const ripple = Math.sin(t * 2.4) * 2;
-        o.lineStyle(1, 0xc8f0ff, 0.4);
-        for (let x = 0; x < W; x += 18) {
-          o.lineBetween(x, wy + ripple + Math.sin(x * 0.08 + t * 3) * 1.5, x + 12, wy + ripple);
+        o.fillStyle(0x9ad8ff, 0.35);
+        o.fillRect(0, wy, W, 2);
+        const ripple = Math.sin(t * 2.4) * 1.2;
+        o.lineStyle(1, 0xc8f0ff, 0.35);
+        for (let x = 0; x < W; x += 20) {
+          o.lineBetween(x, wy + ripple + Math.sin(x * 0.08 + t * 3) * 1.2, x + 10, wy + ripple);
         }
       }
     }
@@ -1110,7 +1134,7 @@
       for (let i = 0; i < H; i++) {
         if (this.feetOnGround(c)) break;
         c.y += 1;
-        if (c.y > (this.waterY || H - 36)) { c.alive = false; c.hp = 0; break; }
+        if (c.y > (this.waterY || H - 14)) { c.alive = false; c.hp = 0; break; }
       }
     }
     feetOnGround(c) {
@@ -1142,7 +1166,7 @@
           }
           c.vy = 0; c.vx *= 0.55;
         }
-        if (c.y > (this.waterY || H - 36)) { c.alive = false; c.hp = 0; this.burst(c.x, c.y, 0x4da3ff, 14); }
+        if (c.y > (this.waterY || H - 14)) { c.alive = false; c.hp = 0; this.burst(c.x, c.y, 0x4da3ff, 14); }
         if (Math.abs(c.vx) > 0.05 || Math.abs(c.vy) > 0.05) moving = true;
         this.syncCuke(c);
       }
