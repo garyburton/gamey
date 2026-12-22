@@ -269,45 +269,69 @@
       const invW = 1 / W;
       const rnd = this.spawnRng((seed * 997) | 0);
 
-      // --- 1) Forced peak/trough landmarks (Worms skyline, not a smooth roll) ---
-      // Strict alternate high/low control points across the map.
+      // --- 1) Irregular skyline: mixed heights, uneven gaps (not a sine) ---
+      // Random-walk landmarks in a moderate band; no forced peak/trough/peak.
       const marks = [];
-      marks.push({ x: 0, y: 210 + (rnd() * 70) | 0 });
-      const nInterior = 6; // 3 peaks + 3 troughs alternating
-      const startPeak = true; // always start with a peak so maps read "toothy"
-      for (let i = 0; i < nInterior; i++) {
-        const x = ((0.12 + (i + 0.5) / nInterior * 0.76) * (W - 1)
-          + (rnd() - 0.5) * 55) | 0;
-        const isPeak = startPeak ? (i % 2 === 0) : (i % 2 === 1);
-        const y = isPeak
-          ? (52 + (rnd() * 55) | 0)           // tall peak
-          : (370 + (rnd() * 85) | 0);         // deep trough
-        marks.push({ x: Phaser.Math.Clamp(x, 60, W - 60), y: Phaser.Math.Clamp(y, 48, H - 48), peak: isPeak });
+      marks.push({ x: 0, y: 200 + (rnd() * 50) | 0, peak: false });
+      let px = 0;
+      let lastKind = 2; // 0 peak, 1 high, 2 mid, 3 low, 4 trough
+      while (px < W - 100) {
+        const gap = (90 + rnd() * 170) | 0; // uneven spacing
+        px = Math.min(W - 1, px + gap);
+        if (px >= W - 55) break;
+        // Prefer changing kind, but allow doubles (plateaus / twin hills)
+        let kind = (rnd() * 5) | 0;
+        if (kind === lastKind && rnd() < 0.65) kind = (kind + 1 + (rnd() * 3) | 0) % 5;
+        // Avoid strict alternate 0/4/0/4 — if last was peak, bias away from trough next
+        if (lastKind === 0 && kind === 4 && rnd() < 0.55) kind = 1 + (rnd() * 2) | 0;
+        if (lastKind === 4 && kind === 0 && rnd() < 0.55) kind = 2 + (rnd() * 2) | 0;
+        let y;
+        if (kind === 0) y = 110 + (rnd() * 45) | 0;       // peak (mild)
+        else if (kind === 1) y = 155 + (rnd() * 40) | 0;  // high
+        else if (kind === 2) y = 200 + (rnd() * 40) | 0;  // mid
+        else if (kind === 3) y = 245 + (rnd() * 40) | 0;  // low
+        else y = 290 + (rnd() * 45) | 0;                  // trough (mild)
+        lastKind = kind;
+        marks.push({
+          x: px,
+          y: Phaser.Math.Clamp(y, 100, H - 75),
+          peak: kind === 0,
+        });
       }
-      marks.push({ x: W - 1, y: 200 + (rnd() * 90) | 0 });
+      marks.push({ x: W - 1, y: 195 + (rnd() * 55) | 0, peak: false });
+      // Soft guarantee: at least one real peak and one trough, irregularly placed
+      const hasPeak = marks.some((m) => m.y <= 160);
+      const hasTrough = marks.some((m) => m.y >= 280);
+      if (!hasPeak) {
+        const x = (140 + rnd() * (W - 280)) | 0;
+        marks.push({ x, y: 110 + (rnd() * 40) | 0, peak: true });
+      }
+      if (!hasTrough) {
+        const x = (140 + rnd() * (W - 280)) | 0;
+        marks.push({ x, y: 295 + (rnd() * 35) | 0, peak: false });
+      }
       marks.sort((a, b) => a.x - b.x);
       for (let i = 1; i < marks.length; i++) {
         if (marks[i].x <= marks[i - 1].x) marks[i].x = marks[i - 1].x + 40;
       }
       marks[marks.length - 1].x = W - 1;
-
-      // Smoothstep interpolate — still keeps big swings; slight plateau on peaks
       const heights = new Int16Array(W);
-      const smoothstep = (t) => t * t * (3 - 2 * t);
+      const lerpCos = (a, b, t) => {
+        const tt = (1 - Math.cos(t * Math.PI)) * 0.5;
+        return a + (b - a) * tt;
+      };
       for (let x = 0; x < W; x++) {
         let i = 0;
         while (i < marks.length - 2 && marks[i + 1].x < x) i++;
         const a = marks[i], b = marks[i + 1];
         const span = Math.max(1, b.x - a.x);
         let t = Phaser.Math.Clamp((x - a.x) / span, 0, 1);
-        // Flatten near peak marks so tops read as plateaus not needles
-        if (a.peak && t < 0.18) t = 0;
-        if (b.peak && t > 0.82) t = 1;
-        t = smoothstep(t);
-        let y = a.y + (b.y - a.y) * t;
-        // Light crust only — don't wash out peaks
-        y += (fbm(x * 0.018 + sx * 3) - 0.5) * 14;
-        heights[x] = Phaser.Math.Clamp(y | 0, 48, H - 48);
+        if (a.peak && t < 0.1) t = 0;
+        if (b.peak && t > 0.9) t = 1;
+        let y = lerpCos(a.y, b.y, t);
+        y += (fbm(x * 0.014 + sx * 2) - 0.5) * 22;
+        y += (fbm(x * 0.04 + 9) - 0.5) * 8;
+        heights[x] = Phaser.Math.Clamp(y | 0, 100, H - 72);
       }
       for (let x = 1; x < W - 1; x++) {
         if (heights[x] !== heights[x - 1] && heights[x] !== heights[x + 1]
