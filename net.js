@@ -102,10 +102,14 @@
         };
         state.ready[team] = !!data.ready;
         updateReadyUi();
+        refreshOpponentFromState();
         if (asHost) broadcastLobby();
-        else if (data.rosters) {
-          state.rosters = data.rosters;
-          state.ready = data.ready || state.ready;
+        else {
+          if (data.rosters) {
+            state.rosters = data.rosters;
+            state.ready = data.ready || state.ready;
+          }
+          refreshOpponentFromState();
         }
         maybeStartOnline();
         break;
@@ -114,7 +118,9 @@
         if (!asHost) {
           state.rosters = data.rosters || state.rosters;
           state.ready = data.ready || state.ready;
-          updateReadyUi();
+          refreshOpponentFromState();
+        } else {
+          refreshOpponentFromState();
         }
         maybeStartOnline();
         break;
@@ -145,47 +151,81 @@
     return out;
   }
 
+  function paintBlock(elBlock, titleEl, team, title, editable) {
+    if (!elBlock) return;
+    elBlock.classList.toggle('red', team === 0);
+    elBlock.classList.toggle('blue', team === 1);
+    if (titleEl) titleEl.textContent = title;
+    elBlock.querySelectorAll('input').forEach((input) => {
+      input.readOnly = !editable;
+      input.tabIndex = editable ? 0 : -1;
+    });
+  }
+
+  function writeRosterFields(teamNameInput, nameInputs, roster) {
+    if (teamNameInput) teamNameInput.value = roster.teamName;
+    nameInputs.forEach((input, i) => { input.value = roster.names[i] || ''; });
+  }
+
+  function readRosterFields(teamNameInput, nameInputs, team) {
+    return {
+      teamName: String(teamNameInput?.value || DEFAULTS[team].teamName).slice(0, 24),
+      names: nameInputs.map((input, i) => String(input.value || DEFAULTS[team].names[i]).slice(0, 16)),
+    };
+  }
+
   function fillRosterForm(team) {
-    const r = state.rosters[team];
-    el.teamName.value = r.teamName;
-    el.cukeNames.forEach((input, i) => { input.value = r.names[i] || ''; });
-    el.peerMeta.textContent = state.role === 'host'
-      ? `You are Host · Team ${team === 0 ? 'Red' : 'Blue'} · Room ${state.room}`
-      : state.role === 'guest'
-        ? `You are Guest · Team ${team === 0 ? 'Red' : 'Blue'}`
-        : 'Local hot-seat — edit both teams below';
-    // Local: show dual editor via data attribute
+    const mineEl = document.getElementById('rosterMine');
+    const otherEl = document.getElementById('rosterOther');
+    const mineTitle = document.getElementById('rosterMineTitle');
+    const otherTitle = document.getElementById('rosterOtherTitle');
+    const otherName = document.getElementById('teamNameOther');
+    const otherCukes = [...document.querySelectorAll('[data-cuke-other]')];
+
     el.rosterPanel.dataset.local = state.role === 'local' ? '1' : '0';
-    document.getElementById('localBlueBlock').hidden = state.role !== 'local';
     if (el.readyBtn) el.readyBtn.hidden = state.role === 'local';
     if (el.startLocalBtn) el.startLocalBtn.hidden = state.role !== 'local';
-    const redTitle = el.rosterPanel.querySelector('.team-block.red h3');
-    if (redTitle) {
-      redTitle.textContent = state.role === 'local'
-        ? 'Red team'
-        : (team === 0 ? 'Your team (Red)' : 'Your team (Blue)');
-    }
+
     if (state.role === 'local') {
-      document.getElementById('teamNameBlue').value = state.rosters[1].teamName;
-      [...document.querySelectorAll('[data-cuke-name-blue]')].forEach((input, i) => {
-        input.value = state.rosters[1].names[i] || '';
-      });
+      el.peerMeta.textContent = 'Local hot-seat — edit both teams below';
+      paintBlock(mineEl, mineTitle, 0, 'Red team', true);
+      paintBlock(otherEl, otherTitle, 1, 'Blue team', true);
+      writeRosterFields(el.teamName, el.cukeNames, state.rosters[0]);
+      writeRosterFields(otherName, otherCukes, state.rosters[1]);
+      if (otherEl) otherEl.hidden = false;
+    } else {
+      const mine = state.myTeam | 0;
+      const opp = mine ^ 1;
+      const colour = mine === 0 ? 'Red' : 'Blue';
+      const oppColour = opp === 0 ? 'Red' : 'Blue';
+      el.peerMeta.textContent = state.role === 'host'
+        ? `You are Host · ${colour} · Room ${state.room}`
+        : `You are Guest · ${colour}`;
+      paintBlock(mineEl, mineTitle, mine, `Your team (${colour})`, true);
+      paintBlock(otherEl, otherTitle, opp, `Opponent (${oppColour})`, false);
+      writeRosterFields(el.teamName, el.cukeNames, state.rosters[mine]);
+      writeRosterFields(otherName, otherCukes, state.rosters[opp]);
+      if (otherEl) otherEl.hidden = false;
     }
     updateReadyUi();
   }
 
+  function refreshOpponentFromState() {
+    if (state.role === 'local') return;
+    const opp = (state.myTeam | 0) ^ 1;
+    const otherName = document.getElementById('teamNameOther');
+    const otherCukes = [...document.querySelectorAll('[data-cuke-other]')];
+    writeRosterFields(otherName, otherCukes, state.rosters[opp]);
+    updateReadyUi();
+  }
+
   function readLocalRoster(team) {
-    if (team === 0) {
-      return {
-        teamName: String(el.teamName.value || DEFAULTS[0].teamName).slice(0, 24),
-        names: el.cukeNames.map((input, i) => String(input.value || DEFAULTS[0].names[i]).slice(0, 16)),
-      };
-    }
-    return {
-      teamName: String(document.getElementById('teamNameBlue').value || DEFAULTS[1].teamName).slice(0, 24),
-      names: [...document.querySelectorAll('[data-cuke-name-blue]')].map((input, i) =>
-        String(input.value || DEFAULTS[1].names[i]).slice(0, 16)),
-    };
+    if (team === 0) return readRosterFields(el.teamName, el.cukeNames, 0);
+    return readRosterFields(
+      document.getElementById('teamNameOther'),
+      [...document.querySelectorAll('[data-cuke-other]')],
+      1,
+    );
   }
 
   function updateReadyUi() {
@@ -293,12 +333,7 @@
   function toggleReady() {
     if (state.role === 'local') return;
     const team = state.myTeam;
-    const roster = readLocalRoster(0); // form always edits "my" fields via fill
-    // For guest, form still uses teamName / cuke-name fields for their team
-    const mine = {
-      teamName: String(el.teamName.value || DEFAULTS[team].teamName).slice(0, 24),
-      names: el.cukeNames.map((input, i) => String(input.value || DEFAULTS[team].names[i]).slice(0, 16)),
-    };
+    const mine = readRosterFields(el.teamName, el.cukeNames, team);
     state.rosters[team] = mine;
     state.ready[team] = !state.ready[team];
     updateReadyUi();

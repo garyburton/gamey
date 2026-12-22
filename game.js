@@ -845,7 +845,9 @@
     updateCam(dt) {
       const fx = this.camFx;
       const cam = this.cameras.main;
-      if (fx.mode === 'flight' && this.projectile) {
+      if (fx.mode === 'overview') {
+        fx.x = W / 2; fx.y = H / 2; fx.zoom = 1; fx.follow = 0.16;
+      } else if (fx.mode === 'flight' && this.projectile) {
         fx.x = this.projectile.x;
         fx.y = this.projectile.y;
         fx.zoom = ZOOM_FLIGHT;
@@ -895,15 +897,39 @@
       this.turnLeft = TURN_TIME;
       this.newCurrent();
       this.phase = 'aim';
-      this.focusCuke(false);
+      this.charging = false;
+      this.localCharge = false;
+      this.power = 0;
+      ui.powerBar.style.display = 'none';
+      this.beginTurnReveal();
       this.setTurnUI();
       this.netSnap(true);
     }
 
+    beginTurnReveal() {
+      // Pull out to whole stage, then ease in on the active cuke
+      this.turnReveal = 0.95;
+      this.camFx.mode = 'overview';
+      this.camFx.x = W / 2;
+      this.camFx.y = H / 2;
+      this.camFx.zoom = 1;
+      this.camFx.follow = 0.18;
+      this.camZoomFloat = Math.min(this.camZoomFloat || ZOOM_PLAY, 1.25);
+      this.cameras.main.centerOn(W / 2, H / 2);
+      this.clampCam();
+    }
+
     startCharge() {
       if (this.phase !== 'aim' || !this.cukes[this.active]?.alive) return;
+      if ((this.turnReveal || 0) > 0) return;
       if (!this.ownsActiveInput()) {
-        if (window.GameyNet?.isGuest()) GameyNet.sendInput({ kind: 'chargeStart' });
+        if (window.GameyNet?.isGuest()) {
+          this.localCharge = true;
+          this.localPower = 0;
+          GameyNet.sendInput({ kind: 'chargeStart' });
+          this.setCukeAnim(this.cukes[this.active], 'charge');
+          ui.firePad.classList.add('held');
+        }
         return;
       }
       if (!this.charging) { this.charging = true; this.power = 0; }
@@ -913,8 +939,13 @@
     endCharge() {
       ui.firePad.classList.remove('held');
       if (!this.ownsActiveInput()) {
-        if (window.GameyNet?.isGuest()) GameyNet.sendInput({ kind: 'chargeEnd' });
+        if (window.GameyNet?.isGuest() && this.localCharge) {
+          GameyNet.sendInput({ kind: 'chargeEnd', power: Math.max(2.5, this.localPower || 0) });
+        }
+        this.localCharge = false;
+        this.localPower = 0;
         this.charging = false;
+        ui.powerBar.style.display = 'none';
         return;
       }
       if (this.charging) this.fire();
@@ -1108,7 +1139,7 @@
     startMatch(cfg) {
       this.match = cfg;
       this.resetMatch(cfg.seed);
-      this.focusCuke(true);
+      this.beginTurnReveal();
     }
 
     netSnap(force = false) {
@@ -1149,7 +1180,10 @@
           this.setCukeAnim(c, 'charge');
           break;
         case 'chargeEnd':
-          if (this.charging) this.fire();
+          // Guest sends charged power — host must accept even if chargeStart was missed
+          if (typeof msg.power === 'number') this.power = msg.power;
+          this.charging = true;
+          this.fire();
           break;
         case 'nudge':
           {
@@ -1177,53 +1211,68 @@
     applyRemoteSnap(msg) {
       if (window.GameyNet?.isHost()) return;
       if (!this.match) return;
-      this.phase = msg.phase;
-      this.active = msg.active;
-      this.aim = msg.aim;
-      this.power = msg.power;
-      this.current = msg.current;
-      if (msg.weaponIndex != null) this.weaponIndex = msg.weaponIndex;
-      if (msg.turnLeft != null) this.turnLeft = msg.turnLeft;
-      this.refreshWeaponUI();
-      this.setTurnUI();
-      try { this.setWindUI(); } catch (_) {}
-      if (msg.cukes) {
-        for (let i = 0; i < this.cukes.length && i < msg.cukes.length; i++) {
-          const c = this.cukes[i], s = msg.cukes[i];
-          c.x = s.x; c.y = s.y; c.vx = s.vx; c.vy = s.vy; c.hp = s.hp; c.alive = s.alive;
-          this.syncCuke(c);
+      try {
+        const prevActive = this.active;
+        const prevPhase = this.phase;
+        this.phase = msg.phase;
+        this.active = msg.active;
+        this.aim = msg.aim;
+        this.power = msg.power;
+        this.current = msg.current;
+        if (msg.weaponIndex != null) this.weaponIndex = msg.weaponIndex;
+        if (msg.turnLeft != null) this.turnLeft = msg.turnLeft;
+        this.refreshWeaponUI();
+        this.setTurnUI();
+        try { this.setWindUI(); } catch (_) {}
+        if (msg.cukes) {
+          for (let i = 0; i < this.cukes.length && i < msg.cukes.length; i++) {
+            const c = this.cukes[i], s = msg.cukes[i];
+            c.x = s.x; c.y = s.y; c.vx = s.vx; c.vy = s.vy; c.hp = s.hp; c.alive = s.alive;
+            this.syncCuke(c);
+          }
         }
-      }
-      if (msg.projectile) {
-        const s = msg.projectile;
-        if (!this.projectile) {
-          const w = WEAPONS.find(w => w.id === s.weaponId) || WEAPONS[0];
-          const spr = this.add.sprite(s.x, s.y, w.sheet, 0).setDepth(16).setScale(w.scale);
-          try { spr.play(w.anim); } catch (_) {}
-          this.projectile = {
-            x: s.x, y: s.y, vx: s.vx, vy: s.vy, trail: [], life: s.life || 0,
-            stuck: !!s.stuck, fuse: s.fuse || 0, weaponId: w.id, radius: s.radius || w.radius,
-            damage: s.damage || w.damage, gravityMul: w.gravity, sticky: w.sticky,
-            trailColor: w.trail, light: null, point: null, sprite: spr,
-          };
-        } else {
-          Object.assign(this.projectile, {
-            x: s.x, y: s.y, vx: s.vx, vy: s.vy, stuck: s.stuck, fuse: s.fuse, life: s.life,
-          });
-          this.projectile.sprite?.setPosition(s.x, s.y);
+        if (msg.projectile) {
+          const s = msg.projectile;
+          if (!this.projectile) {
+            const w = WEAPONS.find(w => w.id === s.weaponId) || WEAPONS[0];
+            const spr = this.add.sprite(s.x, s.y, w.sheet, 0).setDepth(16).setScale(w.scale);
+            try { spr.play(w.anim); } catch (_) {}
+            this.projectile = {
+              x: s.x, y: s.y, vx: s.vx, vy: s.vy, trail: [], life: s.life || 0,
+              stuck: !!s.stuck, fuse: s.fuse || 0, weaponId: w.id, radius: s.radius || w.radius,
+              damage: s.damage || w.damage, gravityMul: w.gravity, sticky: w.sticky,
+              trailColor: w.trail, light: null, point: null, sprite: spr,
+            };
+          } else {
+            Object.assign(this.projectile, {
+              x: s.x, y: s.y, vx: s.vx, vy: s.vy, stuck: s.stuck, fuse: s.fuse, life: s.life,
+            });
+            if (!this.projectile.trail) this.projectile.trail = [];
+            this.projectile.sprite?.setPosition(s.x, s.y);
+          }
+          this.camFx.mode = this.projectile.stuck ? 'stick' : 'flight';
+          this.camFx.x = s.x; this.camFx.y = s.y;
+        } else if (this.projectile) {
+          this.clearProjectile();
         }
-      } else if (this.projectile) {
-        this.clearProjectile();
-      }
-      if (msg.phase === 'over') {
-        const redAlive = this.cukes.some(c => c.alive && c.team === 0);
-        const blueAlive = this.cukes.some(c => c.alive && c.team === 1);
-        if (!redAlive || !blueAlive) {
-          const winTeam = redAlive ? 0 : blueAlive ? 1 : -1;
-          const tname = winTeam >= 0 ? (this.match?.rosters?.[winTeam]?.teamName || '') : null;
-          ui.banner.style.display = 'grid';
-          ui.banner.textContent = tname ? `${tname} wins!` : 'Draw';
+        if (msg.phase === 'settle') {
+          this.camFx.mode = 'impact';
+        } else if (msg.phase === 'aim' && (prevActive !== msg.active || prevPhase !== 'aim')) {
+          this.beginTurnReveal();
         }
+        if (msg.phase === 'over') {
+          const redAlive = this.cukes.some(c => c.alive && c.team === 0);
+          const blueAlive = this.cukes.some(c => c.alive && c.team === 1);
+          if (!redAlive || !blueAlive) {
+            const winTeam = redAlive ? 0 : blueAlive ? 1 : -1;
+            const tname = winTeam >= 0 ? (this.match?.rosters?.[winTeam]?.teamName || '') : null;
+            ui.banner.style.display = 'grid';
+            ui.banner.textContent = tname ? `${tname} wins!` : 'Draw';
+          }
+        }
+      } catch (e) {
+        console.error('applyRemoteSnap', e);
+        window.__bootErr = String(e && e.stack || e);
       }
     }
 
@@ -1238,32 +1287,57 @@
       }
 
       if (window.GameyNet?.isGuest()) {
-        if (this.phase === 'aim' && this.ownsActiveInput()) {
-          let d = 0;
-          if (keys['a'] || keys['arrowleft'] || aimHold.left) d -= AIM_SPEED * dtScale;
-          if (keys['d'] || keys['arrowright'] || aimHold.right) d += AIM_SPEED * dtScale;
-          if (keys['w'] || keys['arrowup'] || aimHold.up) d -= AIM_SPEED * dtScale;
-          if (keys['s'] || keys['arrowdown'] || aimHold.down) d += AIM_SPEED * dtScale;
-          if (d) {
-            this.aim += d;
-            GameyNet.sendInput({ kind: 'aimDelta', d });
+        try {
+          if (this.phase === 'aim' && this.ownsActiveInput() && (this.turnReveal || 0) <= 0) {
+            let d = 0;
+            if (keys['a'] || keys['arrowleft'] || aimHold.left) d -= AIM_SPEED * dtScale;
+            if (keys['d'] || keys['arrowright'] || aimHold.right) d += AIM_SPEED * dtScale;
+            if (keys['w'] || keys['arrowup'] || aimHold.up) d -= AIM_SPEED * dtScale;
+            if (keys['s'] || keys['arrowdown'] || aimHold.down) d += AIM_SPEED * dtScale;
+            if (d) {
+              this.aim += d;
+              GameyNet.sendInput({ kind: 'aimDelta', d });
+            }
+            if (this.localCharge) {
+              this.localPower = Math.min(MAX_POWER, (this.localPower || 0) + 0.18 * dtScale);
+              ui.powerBar.style.display = 'block';
+              ui.powerFill.style.width = `${(this.localPower / MAX_POWER) * 100}%`;
+              this.setCukeAnim(this.cukes[this.active], 'charge');
+            }
           }
+          if ((this.turnReveal || 0) > 0) {
+            this.turnReveal -= dt;
+            this.camFx.mode = 'overview';
+            this.camFx.x = W / 2; this.camFx.y = H / 2;
+            this.camFx.zoom = 1; this.camFx.follow = 0.2;
+            if (this.turnReveal <= 0) this.focusCuke(true);
+          }
+          this.drawWater();
+          this.drawFlora();
+          this.drawOverlay();
+          this.updateCam(dt);
+        } catch (e) {
+          console.error('guest tick', e);
+          window.__bootErr = String(e && e.stack || e);
         }
-        this.drawWater();
-        this.drawFlora();
-        this.drawOverlay();
-        this.updateCam(dt);
         return;
       }
 
       if (this.phase === 'aim') {
-        if (this.ownsActiveInput()) {
+        if ((this.turnReveal || 0) > 0) {
+          this.turnReveal -= dt;
+          this.camFx.mode = 'overview';
+          this.camFx.x = W / 2; this.camFx.y = H / 2;
+          this.camFx.zoom = 1; this.camFx.follow = 0.18;
+          if (this.turnReveal <= 0) this.focusCuke(true);
+        } else if (this.ownsActiveInput()) {
           if (keys['a'] || keys['arrowleft'] || aimHold.left) this.aim -= AIM_SPEED * dtScale;
           if (keys['d'] || keys['arrowright'] || aimHold.right) this.aim += AIM_SPEED * dtScale;
           if (keys['w'] || keys['arrowup'] || aimHold.up) this.aim -= AIM_SPEED * dtScale;
           if (keys['s'] || keys['arrowdown'] || aimHold.down) this.aim += AIM_SPEED * dtScale;
         }
-        if (this.charging && this.ownsActiveInput()) {
+        // Host must build power for remote guest charges too (ownsActiveInput is false then)
+        if (this.charging && (this.turnReveal || 0) <= 0) {
           this.power = Math.min(MAX_POWER, this.power + 0.18 * dtScale);
           ui.powerBar.style.display = 'block';
           ui.powerFill.style.width = `${(this.power / MAX_POWER) * 100}%`;
@@ -1407,7 +1481,7 @@
       if (this.projectile) {
         fx.lineStyle(2, this.projectile.trailColor || 0xa8e4ff, 0.55);
         fx.beginPath();
-        this.projectile.trail.forEach((t, i) => i ? fx.lineTo(t.x, t.y) : fx.moveTo(t.x, t.y));
+        (this.projectile.trail || []).forEach((t, i) => i ? fx.lineTo(t.x, t.y) : fx.moveTo(t.x, t.y));
         fx.strokePath();
         if (!this.projectile.sprite) {
           fx.fillStyle(0xffffff, 1);
