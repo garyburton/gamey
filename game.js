@@ -64,25 +64,6 @@
     const s = Math.sin(x * 12.9898) * 43758.5453;
     return s - Math.floor(s);
   }
-  function fbm(x) {
-    let v = 0, a = 0.5, f = 1;
-    for (let i = 0; i < 5; i++) { v += a * noise1(x * f); f *= 2.03; a *= 0.5; }
-    return v;
-  }
-  /** Cheap 2D value noise (no vertical column banding). */
-  function noise2(x, y) {
-    return noise1(x * 1.31 + y * 7.17 + 19.19) * 0.5
-      + noise1(x * 0.47 - y * 3.91 + 2.3) * 0.5;
-  }
-  function fbm2(x, y) {
-    let v = 0, a = 0.5, fx = 1, fy = 1;
-    for (let i = 0; i < 4; i++) {
-      v += a * noise2(x * fx, y * fy);
-      fx *= 2.02; fy *= 2.02; a *= 0.5;
-    }
-    return v;
-  }
-
   class MainScene extends Phaser.Scene {
     constructor() {
       super('main');
@@ -257,441 +238,41 @@
     }
 
     generateTerrain(seed = Math.random() * 1e6) {
-      // Heightfield silhouette (big hills) + selective fractal caves.
-      // Avoids map-wide horizontal air bands from pure density fields.
+      // All shape + paint logic lives in terrain.js (pure + seeded, so host and guest match)
+      const t = GameyTerrain.generate(seed, W, H);
+      this.terrain = t;
       this.terrainSeed = seed;
-      this.mask.fill(0);
-      this.mat.fill(0);
-      this._wreckProps = null;
-      const sx = seed * 0.0017;
-      const sy = seed * 0.0023 + 11.3;
+      this.mask = t.mask;
+      this.mat = t.mat;
       // Thin water line near bottom — not a thick border band
       this.waterY = H - 14;
-      const invW = 1 / W;
-      const rnd = this.spawnRng((seed * 997) | 0);
-
-      // --- 1) Irregular skyline: mixed heights, uneven gaps (not a sine) ---
-      // Random-walk landmarks in a moderate band; no forced peak/trough/peak.
-      const marks = [];
-      marks.push({ x: 0, y: 200 + (rnd() * 50) | 0, peak: false });
-      let px = 0;
-      let lastKind = 2; // 0 peak, 1 high, 2 mid, 3 low, 4 trough
-      while (px < W - 100) {
-        const gap = (90 + rnd() * 170) | 0; // uneven spacing
-        px = Math.min(W - 1, px + gap);
-        if (px >= W - 55) break;
-        // Prefer changing kind, but allow doubles (plateaus / twin hills)
-        let kind = (rnd() * 5) | 0;
-        if (kind === lastKind && rnd() < 0.65) kind = (kind + 1 + (rnd() * 3) | 0) % 5;
-        // Avoid strict alternate 0/4/0/4 — if last was peak, bias away from trough next
-        if (lastKind === 0 && kind === 4 && rnd() < 0.55) kind = 1 + (rnd() * 2) | 0;
-        if (lastKind === 4 && kind === 0 && rnd() < 0.55) kind = 2 + (rnd() * 2) | 0;
-        let y;
-        if (kind === 0) y = 110 + (rnd() * 45) | 0;       // peak (mild)
-        else if (kind === 1) y = 155 + (rnd() * 40) | 0;  // high
-        else if (kind === 2) y = 200 + (rnd() * 40) | 0;  // mid
-        else if (kind === 3) y = 245 + (rnd() * 40) | 0;  // low
-        else y = 290 + (rnd() * 45) | 0;                  // trough (mild)
-        lastKind = kind;
-        marks.push({
-          x: px,
-          y: Phaser.Math.Clamp(y, 100, H - 75),
-          peak: kind === 0,
-        });
-      }
-      marks.push({ x: W - 1, y: 195 + (rnd() * 55) | 0, peak: false });
-      // Soft guarantee: at least one real peak and one trough, irregularly placed
-      const hasPeak = marks.some((m) => m.y <= 160);
-      const hasTrough = marks.some((m) => m.y >= 280);
-      if (!hasPeak) {
-        const x = (140 + rnd() * (W - 280)) | 0;
-        marks.push({ x, y: 110 + (rnd() * 40) | 0, peak: true });
-      }
-      if (!hasTrough) {
-        const x = (140 + rnd() * (W - 280)) | 0;
-        marks.push({ x, y: 295 + (rnd() * 35) | 0, peak: false });
-      }
-      marks.sort((a, b) => a.x - b.x);
-      for (let i = 1; i < marks.length; i++) {
-        if (marks[i].x <= marks[i - 1].x) marks[i].x = marks[i - 1].x + 40;
-      }
-      marks[marks.length - 1].x = W - 1;
-      const heights = new Int16Array(W);
-      const lerpCos = (a, b, t) => {
-        const tt = (1 - Math.cos(t * Math.PI)) * 0.5;
-        return a + (b - a) * tt;
-      };
-      for (let x = 0; x < W; x++) {
-        let i = 0;
-        while (i < marks.length - 2 && marks[i + 1].x < x) i++;
-        const a = marks[i], b = marks[i + 1];
-        const span = Math.max(1, b.x - a.x);
-        let t = Phaser.Math.Clamp((x - a.x) / span, 0, 1);
-        if (a.peak && t < 0.1) t = 0;
-        if (b.peak && t > 0.9) t = 1;
-        let y = lerpCos(a.y, b.y, t);
-        y += (fbm(x * 0.014 + sx * 2) - 0.5) * 22;
-        y += (fbm(x * 0.04 + 9) - 0.5) * 8;
-        heights[x] = Phaser.Math.Clamp(y | 0, 100, H - 72);
-      }
-      for (let x = 1; x < W - 1; x++) {
-        if (heights[x] !== heights[x - 1] && heights[x] !== heights[x + 1]
-          && heights[x - 1] === heights[x + 1]) heights[x] = heights[x - 1];
-      }
-
-      // Fill solid from surface to canvas bottom (no empty bottom border)
-      for (let x = 0; x < W; x++) {
-        for (let y = heights[x]; y < H; y++) this.setSolid(x, y, 1);
-      }
-
-      // --- 2) Selective caves: warped noise pockets (organic, not ovals) ---
-      for (let x = 2; x < W - 2; x++) {
-        const top = heights[x];
-        const xRel = x * invW;
-        for (let y = top + 18; y < H - 28; y++) {
-          const wx = xRel + (fbm2(xRel * 1.6 + sx, y * 0.004 + sy) - 0.5) * 0.06;
-          const wy = y * 0.0045 + (fbm2(xRel * 1.6 + sx + 4, y * 0.004 + sy) - 0.5) * 0.05;
-          const n = fbm2(wx * 4.0 + sx, wy * 7.8 + sy);
-          const n2 = fbm2(wx * 6.8 + sx + 11, wy * 11.2 + sy + 3);
-          const cave = n * 0.65 + n2 * 0.35;
-          const depth = y - top;
-          if (depth < 20 || y > H - 38) continue;
-          if (cave > 0.64 && n2 > 0.40) {
-            this.setSolid(x, y, 0);
-            this.mat[this.idx(x, y)] = 0;
-          }
-        }
-      }
-
-      // --- 3) Worm tunnels + surface undercuts (meander, not ellipse stamps) ---
-      const digDisk = (cx, cy, r, minRoof) => {
-        const r2 = r * r;
-        for (let y = (cy - r) | 0; y <= (cy + r) | 0; y++) {
-          for (let x = (cx - r) | 0; x <= (cx + r) | 0; x++) {
-            if (x < 3 || x >= W - 3 || y < 3 || y >= H - 22) continue;
-            const dx = x - cx, dy = y - cy;
-            if (dx * dx + dy * dy > r2) continue;
-            if (y < heights[Phaser.Math.Clamp(x | 0, 0, W - 1)] + minRoof) continue;
-            // Jitter edge with noise so discs aren't clean circles
-            if (dx * dx + dy * dy > r2 * (0.72 + fbm2(x * 0.05, y * 0.05) * 0.35)) continue;
-            this.setSolid(x, y, 0);
-            this.mat[this.idx(x, y)] = 0;
-          }
-        }
-      };
-      const nWorms = 2 + (rnd() * 2) | 0;
-      for (let w = 0; w < nWorms; w++) {
-        let x = 80 + rnd() * (W - 160);
-        const top0 = heights[x | 0];
-        let y = top0 + 30 + rnd() * Math.max(24, H - top0 - 100);
-        if (y > H - 50) continue;
-        let ang = (rnd() - 0.5) * 1.2; // mostly horizontal wander
-        const steps = 28 + (rnd() * 40) | 0;
-        for (let s = 0; s < steps; s++) {
-          const rad = 3.2 + rnd() * 3.8 + Math.sin(s * 0.35) * 1.2;
-          digDisk(x, y, rad, 11);
-          ang += (rnd() - 0.5) * 0.45;
-          ang = Phaser.Math.Clamp(ang, -1.1, 1.1);
-          x += Math.cos(ang) * 4.2;
-          y += Math.sin(ang) * 3.2 + (fbm(s * 0.2 + w) - 0.5) * 2;
-          if (x < 40 || x >= W - 40 || y > H - 40) break;
-          const roof = heights[Phaser.Math.Clamp(x | 0, 0, W - 1)] + 12;
-          if (y < roof) y = roof + 2;
-        }
-      }
-      // Surface undercuts: chew a jagged bite under the skyline (arch-like, not oval)
-      const nCuts = 2 + (rnd() > 0.4 ? 1 : 0);
-      for (let k = 0; k < nCuts; k++) {
-        const cx = (130 + rnd() * (W - 260)) | 0;
-        const width = 34 + (rnd() * 36) | 0;
-        for (let dx = -width; dx <= width; dx++) {
-          const x = cx + dx;
-          if (x < 4 || x >= W - 4) continue;
-          const t = Math.abs(dx) / (width + 1);
-          const top = heights[x];
-          // Depth profile: deeper mid, ragged edges via noise
-          const bite = (8 + (1 - t * t) * 14 + (fbm2(x * 0.04 + k, 2.2) - 0.5) * 6) | 0;
-          const y0 = top + 8;
-          const y1 = top + 8 + bite;
-          for (let y = y0; y <= y1; y++) {
-            if (y >= H - 28) break;
-            // Leave some pillars / teeth
-            if (fbm2(x * 0.09 + k, y * 0.08) > 0.78 && t > 0.25 && t < 0.75) continue;
-            this.setSolid(x, y, 0);
-            this.mat[this.idx(x, y)] = 0;
-          }
-        }
-      }
-
-      // Morph: fill pinholes, kill hairs (keeps surface smooth)
-      const scratch = new Uint8Array(W * H);
-      for (let pass = 0; pass < 2; pass++) {
-        scratch.set(this.mask); // keep edges / seabed — don't zero the border
-        for (let x = 1; x < W - 1; x++) {
-          for (let y = 1; y < H - 1; y++) {
-            let n = 0;
-            for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
-              if (this.mask[(y + dy) * W + (x + dx)]) n++;
-            }
-            const i = y * W + x;
-            if (this.mask[i] && n <= 3) scratch[i] = 0;
-            else if (!this.mask[i] && n >= 7) scratch[i] = 1;
-          }
-        }
-        this.mask.set(scratch);
-      }
-
-      // Light skyline blend — only kill 1–2px feathers, don't flatten peaks
-      for (let x = 2; x < W - 2; x++) {
-        const t = this.surfaceY(x);
-        const avg = ((this.surfaceY(x - 1) + t + this.surfaceY(x + 1)) / 3) | 0;
-        if (Math.abs(t - avg) <= 1) continue;
-        if (Math.abs(t - avg) > 4) continue; // keep real slopes / cliffs
-        if (t < avg) {
-          for (let y = t; y < avg; y++) this.setSolid(x, y, 1);
-        } else {
-          for (let y = avg; y < t; y++) {
-            this.setSolid(x, y, 0);
-            this.mat[this.idx(x, y)] = 0;
-          }
-        }
-      }
-
-      // Cull tiny floaters
-      const seen = new Uint8Array(W * H);
-      for (let y = 0; y < H; y++) {
-        for (let x = 0; x < W; x++) {
-          const start = this.idx(x, y);
-          if (!this.mask[start] || seen[start]) continue;
-          const stack = [start];
-          seen[start] = 1;
-          const cells = [start];
-          let touchesFloor = false;
-          while (stack.length) {
-            const i = stack.pop();
-            const cx = i % W, cy = (i / W) | 0;
-            if (cy >= H - 16) touchesFloor = true;
-            for (let k = 0; k < 4; k++) {
-              const nx = cx + (k === 0 ? -1 : k === 1 ? 1 : 0);
-              const ny = cy + (k === 2 ? -1 : k === 3 ? 1 : 0);
-              if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue;
-              const j = this.idx(nx, ny);
-              if (!this.mask[j] || seen[j]) continue;
-              seen[j] = 1; stack.push(j); cells.push(j);
-            }
-          }
-          if (!touchesFloor && cells.length < 260) {
-            for (const i of cells) { this.mask[i] = 0; this.mat[i] = 0; }
-          }
-        }
-      }
-
-      // Guarantee no bottom border gap after morph/cull
-      for (let x = 0; x < W; x++) {
-        for (let y = H - 12; y < H; y++) this.setSolid(x, y, 1);
-      }
-
-      // Materials
-      for (let x = 0; x < W; x++) {
-        const top = this.surfaceY(x);
-        for (let y = 0; y < H; y++) {
-          if (!this.solid(x, y)) { this.mat[this.idx(x, y)] = 0; continue; }
-          if (this.mat[this.idx(x, y)] === 3) continue;
-          const depth = y - top;
-          const strata = fbm2(x * 0.008 + sx, y * 0.035 + sy);
-          let m = 1;
-          if (depth > 28 && strata > 0.6) m = 2;
-          if (depth > 55 && strata > 0.74) m = 2;
-          if (depth < 5 && strata > 0.9) m = 4;
-          if (y >= this.waterY && m === 1 && strata > 0.5) m = 2;
-          this.mat[this.idx(x, y)] = m;
-        }
-      }
-
-      this.placeCoralBeds(rnd, sx, sy);
-      this.placeWreck(rnd);
       this.placeFlora();
       this.paintTerrain();
-    }
-
-    placeCoralBeds(rnd, sx, sy) {
-      // Dense coral patches on shelves / troughs (after materials so they stick)
-      const nBeds = 3 + (rnd() * 3) | 0;
-      for (let b = 0; b < nBeds; b++) {
-        const cx = (80 + rnd() * (W - 160)) | 0;
-        const half = 28 + (rnd() * 40) | 0;
-        for (let x = cx - half; x <= cx + half; x++) {
-          if (x < 4 || x >= W - 4) continue;
-          const top = this.surfaceY(x);
-          if (top < 100 || top > H - 60) continue;
-          const fall = 1 - Math.abs(x - cx) / (half + 1);
-          if (fall < 0.15) continue;
-          if (fbm2(x * 0.03 + sx, b * 0.7 + sy) < 0.35 && fall < 0.7) continue;
-          // Surface crust + small mounds
-          for (let dy = 0; dy <= (2 + fall * 7) | 0; dy++) {
-            const y = top - dy;
-            if (y < 2) continue;
-            const spread = dy === 0 ? 0 : ((1 - dy / 9) * 3 * fall) | 0;
-            for (let dx = -spread; dx <= spread; dx++) {
-              const xx = x + dx;
-              if (xx < 2 || xx >= W - 2) continue;
-              this.setSolid(xx, y, 1);
-              this.mat[this.idx(xx, y)] = 3;
-            }
-          }
-          // Tint a little dirt under the bed as coral too
-          for (let dy = 0; dy < 6; dy++) {
-            const y = top + dy;
-            if (y >= H - 14 || !this.solid(x, y)) continue;
-            if (fbm2(x * 0.05, y * 0.05 + b) > 0.45) this.mat[this.idx(x, y)] = 3;
-          }
-        }
-      }
-      // Shell beds on gentler flats
-      for (let s = 0; s < 4; s++) {
-        const cx = (60 + rnd() * (W - 120)) | 0;
-        const half = 16 + (rnd() * 22) | 0;
-        for (let x = cx - half; x <= cx + half; x++) {
-          if (x < 4 || x >= W - 4) continue;
-          const top = this.surfaceY(x);
-          const slope = Math.abs(this.surfaceY(Math.max(0, x - 6)) - this.surfaceY(Math.min(W - 1, x + 6)));
-          if (slope > 10 || top < 120 || top > H - 70) continue;
-          for (let dy = 0; dy < 4; dy++) {
-            const y = top + dy;
-            if (!this.solid(x, y)) continue;
-            this.mat[this.idx(x, y)] = 4;
-          }
-        }
-      }
-    }
-
-    placeWreck(rnd) {
-      // Clear side-view ship silhouette sitting on the seabed (partially sunk).
-      const facing = rnd() > 0.5 ? 1 : -1; // bow points this way
-      const cx = (180 + rnd() * (W - 360)) | 0;
-      // Prefer a gentler shelf so the hull reads above the dirt
-      let bestX = cx, bestScore = 1e9;
-      for (let tries = 0; tries < 12; tries++) {
-        const x = (160 + rnd() * (W - 320)) | 0;
-        const y = this.surfaceY(x);
-        const slope = Math.abs(this.surfaceY(x - 20) - this.surfaceY(x + 20));
-        const score = slope * 3 + Math.abs(y - 240);
-        if (score < bestScore && y > 130 && y < H - 80) {
-          bestScore = score; bestX = x;
-        }
-      }
-      const top = this.surfaceY(bestX);
-      const len = 70;           // half-length ~70 → ~140px ship
-      const deckLift = 16;      // deck clearly above local surface
-      const keelDepth = 22;     // deeper midships
-      const deckY = top - deckLift;
-      const setWood = (x, y) => {
-        if (x < 4 || x >= W - 4 || y < 4 || y >= H - 12) return;
-        this.setSolid(x, y, 1);
-        this.mat[this.idx(x, y)] = 5;
-      };
-      const clearAir = (x, y) => {
-        if (x < 4 || x >= W - 4 || y < 4 || y >= H - 12) return;
-        this.setSolid(x, y, 0);
-        this.mat[this.idx(x, y)] = 0;
-      };
-
-      // Carve a shallow trench around the ship so wood reads against water, not sand
-      for (let t = -len - 6; t <= len + 6; t++) {
-        const x = bestX + t;
-        if (x < 4 || x >= W - 4) continue;
-        const localTop = this.surfaceY(x);
-        for (let y = localTop - 2; y < deckY + keelDepth + 4; y++) {
-          if (y >= H - 14) break;
-          // leave seabed below the keel alone outside the hull band
-          if (Math.abs(t) > len + 2 && y > localTop + 2) continue;
-          clearAir(x, y);
-        }
-      }
-
-      // Hull: classic boat profile — pointed bow, fuller stern, curved keel
-      for (let t = -len; t <= len; t++) {
-        const x = bestX + t;
-        const u = t / len; // -1 … +1
-        const uf = u * facing;
-        // Beam: narrow at bow, fuller mid, blunt stern
-        let beam;
-        if (uf > 0.45) beam = Math.max(0.05, 1 - Math.pow((uf - 0.45) / 0.55, 1.15));
-        else if (uf < -0.65) beam = 0.62 + 0.28 * ((uf + 1) / 0.35);
-        else beam = 0.92 + 0.08 * Math.cos(uf * Math.PI);
-        beam = Math.max(0.08, Math.min(1, beam));
-        const keel = deckY + (keelDepth * (0.35 + 0.65 * beam)) | 0;
-        const sheer = deckY - ((uf > 0.65 ? 5 : 0) + (1 - Math.abs(u)) * 1.5) | 0;
-        // Fill hull wood between deck and keel — keep mostly solid so silhouette reads
-        for (let y = sheer; y <= keel; y++) {
-          setWood(x, y);
-        }
-        // Rail / gunwale bump on deck
-        setWood(x, sheer - 1);
-        if (Math.abs(u) < 0.85) setWood(x, sheer - 2);
-      }
-
-      // Cabin box midships
-      const cabinX0 = bestX - facing * 8;
-      for (let dx = -10; dx <= 14; dx++) {
-        for (let dy = 1; dy <= 12; dy++) {
-          setWood(cabinX0 + dx, deckY - dy);
-        }
-      }
-
-      // Broken mast leaning toward stern
-      const mastX = bestX - facing * 6;
-      const mastBase = deckY - 2;
-      const mastH = 34 + (rnd() * 10) | 0;
-      const lean = -facing * 0.35;
-      for (let i = 0; i < mastH; i++) {
-        const x = (mastX + lean * i) | 0;
-        const y = mastBase - i;
-        setWood(x, y);
-        setWood(x + 1, y);
-        if (i > mastH * 0.45 && i < mastH * 0.55) {
-          // Broken spar crosspiece
-          for (let s = -12; s <= 8; s++) setWood(x + s, y);
-        }
-      }
-
-      // Portholes (air circles on hull side)
-      for (let p = -2; p <= 2; p++) {
-        const px = bestX + p * 16;
-        const py = deckY + 6;
-        for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) {
-          if (dx * dx + dy * dy <= 5) clearAir(px + dx, py + dy);
-        }
-      }
-
-      this._wreckProps = {
-        x: bestX, deckY, len, facing, keelDepth, mastH, lean,
-      };
     }
 
     placeFlora() {
       this.flora = [];
       const seed = this.terrainSeed;
       // Clump centers with gaps — not a comb of thin verticals every N px
-      for (let c = 0; c < 14; c++) {
+      for (let c = 0; c < 11; c++) {
         const cx = (40 + noise1(seed + c * 7.7) * (W - 80)) | 0;
-        if (Math.abs(cx - 140) < 28 || Math.abs(cx - (W - 140)) < 28) continue;
         const cy = this.surfaceY(cx);
         if (cy < 110 || cy > H - 55) continue;
         const clump = 2 + (noise1(c + seed) * 3) | 0;
         for (let i = 0; i < clump; i++) {
           const x = cx + ((noise1(c * 10 + i) - 0.5) * 28) | 0;
           if (x < 12 || x >= W - 12) continue;
-          if (Math.abs(x - 140) < 22 || Math.abs(x - (W - 140)) < 22) continue;
+          if (this.onWreck(x)) continue;
           const y = this.surfaceY(x);
+          if (this.mat[this.idx(x, y)] === GameyTerrain.MAT.ROCK) continue;
           this.flora.push({
             kind: 'weed',
             x, y,
-            h: 22 + (noise1(x * 0.2 + i) * 34) | 0,
+            h: 10 + (noise1(x * 0.2 + i) * 26) | 0,
             phase: noise1(x * 0.3 + i) * Math.PI * 2,
             shade: 0.8 + noise1(i + c) * 0.25,
             blades: 1 + (noise1(i * 3 + c) > 0.55 ? 1 : 0),
-            thick: 3.2 + noise1(i + 9) * 2.2,
+            thick: 2 + noise1(i + 9) * 1.6,
           });
         }
       }
@@ -700,7 +281,7 @@
         const y = this.surfaceY(x);
         if (this.mat[this.idx(x, Math.min(H - 1, y))] !== 3
           && this.mat[this.idx(x, Math.min(H - 1, y + 1))] !== 3) continue;
-        if (Math.abs(x - 140) < 24 || Math.abs(x - (W - 140)) < 24) continue;
+        if (this.onWreck(x)) continue;
         const n = noise1(x * 0.15 + seed);
         if (n > 0.55) {
           this.flora.push({
@@ -722,7 +303,7 @@
       // Sparse shells on flats / shell beds
       for (let x = 30; x < W - 30; x += 16) {
         if (noise1(x * 0.11 + seed) < 0.42) continue;
-        if (Math.abs(x - 140) < 24 || Math.abs(x - (W - 140)) < 24) continue;
+        if (this.onWreck(x)) continue;
         const y = this.surfaceY(x);
         const left = this.surfaceY(x - 8), right = this.surfaceY(x + 8);
         const onShell = this.mat[this.idx(x, Math.min(H - 1, y))] === 4
@@ -742,124 +323,36 @@
     }
 
     cullFlora() {
-      this.flora = this.flora.filter(f => {
+      // keep flora whose footing survived (sliding down a little); drop the rest
+      this.flora = this.flora.filter((f) => {
         const x = f.x | 0;
-        const sy = this.surfaceY(x);
-        // keep if still near solid ground (base not fully carved away)
-        if (!this.solid(x, Math.min(H - 1, sy))) {
-          // maybe base dropped — snap down if nearby solid within 12px
-          let found = -1;
-          for (let y = sy; y < Math.min(H, sy + 14); y++) if (this.solid(x, y)) { found = y; break; }
-          if (found < 0) return false;
-          f.y = found;
-          return true;
+        for (let y = f.y - 2; y < f.y + 10; y++) {
+          if (this.solid(x, y)) { f.y = y; return true; }
         }
-        f.y = sy;
-        return true;
+        return false;
       });
     }
 
-    matColor(m, x, y, top) {
-      const n = fbm2(x * 0.04 + this.terrainSeed * 0.001, y * 0.035);
-      const depth = Math.min(1, (y - top) / 90);
-      if (m === 3) { // coral
-        const warm = n > 0.5;
-        return warm
-          ? [(210 - depth * 40) | 0, (90 + n * 40) | 0, (130 + n * 50) | 0]
-          : [(70 + n * 40) | 0, (160 - depth * 30) | 0, (150 + n * 40) | 0];
-      }
-      if (m === 2) { // rock
-        const g = (70 + n * 35 - depth * 15) | 0;
-        return [g + 10, g + 18, g + 22];
-      }
-      if (m === 4) { // shell bed
-        return [(210 - depth * 20) | 0, (190 - depth * 20) | 0, (160 - depth * 10) | 0];
-      }
-      if (m === 5) { // wreck wood — darker, distinct from sand
-        const warm = 72 + n * 22 - depth * 12;
-        return [(warm + 48) | 0, (warm + 14) | 0, (warm - 8) | 0];
-      }
-      // Sand: mostly flat tone + soft 2D mottling (no layered stripe bands)
-      const base = 168 - depth * 28 + (n - 0.5) * 18;
-      return [
-        (base + 26) | 0,
-        (base + 6) | 0,
-        (base - 36) | 0,
-      ];
+    onWreck(x) {
+      const w = this.terrain?.wreck;
+      return !!w && Math.abs(x - w.x) < 110;
     }
 
     paintTerrain() {
-      const canvas = document.createElement('canvas');
-      canvas.width = W; canvas.height = H;
-      const ctx = canvas.getContext('2d');
+      if (!this.paintCanvas) {
+        this.paintCanvas = document.createElement('canvas');
+        this.paintCanvas.width = W;
+        this.paintCanvas.height = H;
+      }
+      const ctx = this.paintCanvas.getContext('2d');
       const img = ctx.createImageData(W, H);
-      const d = img.data;
+      GameyTerrain.paint(this.terrain, img.data, this.waterY || H - 14);
+      ctx.putImageData(img, 0, 0);
       const tops = new Int16Array(W);
       for (let x = 0; x < W; x++) tops[x] = this.surfaceY(x);
       this.tops = tops;
-
-      for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
-        const i = (y * W + x) * 4;
-        if (!this.solid(x, y)) {
-          // Transparent — animated water/caustics drawn underneath each frame
-          d[i] = 0; d[i + 1] = 0; d[i + 2] = 0; d[i + 3] = 0;
-          continue;
-        }
-        const top = tops[x];
-        const m = this.mat[this.idx(x, y)] || 1;
-        // Blend material colour with neighbours to kill column banding
-        let [r, g, b] = this.matColor(m, x, y, top);
-        if (x > 0 && x < W - 1 && this.solid(x - 1, y) && this.solid(x + 1, y)) {
-          const [rl, gl, bl] = this.matColor(this.mat[this.idx(x - 1, y)] || 1, x - 1, y, tops[x - 1]);
-          const [rr, gg, bb] = this.matColor(this.mat[this.idx(x + 1, y)] || 1, x + 1, y, tops[x + 1]);
-          r = (r * 0.5 + rl * 0.25 + rr * 0.25) | 0;
-          g = (g * 0.5 + gl * 0.25 + gg * 0.25) | 0;
-          b = (b * 0.5 + bl * 0.25 + bb * 0.25) | 0;
-        }
-        const up = !this.solid(x, y - 1);
-        // Mild AO — lighter so cave edges don't read as vertical ticks
-        let occ = 0;
-        if (this.solid(x - 1, y)) occ++;
-        if (this.solid(x + 1, y)) occ++;
-        if (this.solid(x, y + 1)) occ++;
-        if (this.solid(x - 1, y - 1)) occ++;
-        if (this.solid(x + 1, y - 1)) occ++;
-        const ao = 1 - occ * 0.028;
-        r = (r * ao) | 0; g = (g * ao) | 0; b = (b * ao) | 0;
-        if (up) {
-          // Broad plateau highlight (horizontal), not a per-column neon edge
-          const plateau = (tops[Math.max(0, x - 3)] === top && tops[Math.min(W - 1, x + 3)] === top);
-          const boost = plateau ? 34 : 18;
-          if (m === 3) {
-            r = Math.min(255, (r * 0.65 + 160) | 0);
-            g = Math.min(255, (g * 0.55 + 95) | 0);
-            b = Math.min(255, (b * 0.55 + 140) | 0);
-          } else {
-            r = Math.min(255, r + boost);
-            g = Math.min(255, g + boost + 6);
-            b = Math.min(255, b + (boost * 0.6) | 0);
-          }
-        } else {
-          const buried = Math.min(1, (y - top) / 55);
-          r = (r * (1 - buried * 0.2)) | 0;
-          g = (g * (1 - buried * 0.2)) | 0;
-          b = (b * (1 - buried * 0.2)) | 0;
-        }
-        // Fine grain — isotropic speckles, not column ticks
-        if (fbm2(x * 0.15, y * 0.15) > 0.78 && m === 1) {
-          r = Math.min(255, r + 12); g = Math.min(255, g + 8);
-        }
-        // Underwater dirt — cool tint (water overlays on top too)
-        if (y >= (this.waterY || H - 14)) {
-          r = (r * 0.55 + 30) | 0;
-          g = (g * 0.65 + 55) | 0;
-          b = (b * 0.55 + 90) | 0;
-        }
-        d[i] = r; d[i + 1] = g; d[i + 2] = b; d[i + 3] = 255;
-      }
-      ctx.putImageData(img, 0, 0);
       if (this.textures.exists(this.terrainKey)) this.textures.remove(this.terrainKey);
-      this.textures.addCanvas(this.terrainKey, canvas);
+      this.textures.addCanvas(this.terrainKey, this.paintCanvas);
       this.terrainImage.setTexture(this.terrainKey);
       this.terrainImage.setDisplaySize(W, H);
       this.terrainImage.setAlpha(1);
@@ -870,7 +363,6 @@
       const g = this.waterGfx;
       if (!g) return;
       g.clear();
-      const tops = this.tops;
       // Depth bands
       for (let band = 0; band < 8; band++) {
         const y0 = (H * band / 8) | 0;
@@ -902,15 +394,6 @@
         const y = 60 + (i * 97) % (H - 100);
         g.fillStyle(0xa8e4ff, 0.035 + 0.03 * Math.sin(t * 1.3 + i));
         g.fillEllipse(x, y, 70, 20);
-      }
-      // Murk just above seabed
-      if (tops) {
-        g.fillStyle(0x3a5a48, 0.12);
-        for (let x = 0; x < W; x += 4) {
-          const top = tops[x];
-          if (top >= H - 1) continue;
-          g.fillRect(x, Math.max(0, top - 22), 4, 22);
-        }
       }
       // Thin water line near bottom — no thick border band
       const o = this.waterOverlay;
@@ -1080,6 +563,8 @@
       for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
         const dx = x - cx, dy = y - cy;
         if (dx * dx + dy * dy > r2) continue;
+        this.terrain.back[this.idx(x, y)] = 0; // blast through cave walls + sails too
+        this.terrain.deco[this.idx(x, y)] = 0;
         if (!this.solid(x, y)) continue;
         const m = this.mat[this.idx(x, y)] || 1;
         if (spawnDebris && ((x + y) % 3 === 0)) removed.push({ x, y, m });
@@ -1095,7 +580,7 @@
       const step = Math.max(1, (removed.length / max) | 0);
       for (let i = 0; i < removed.length; i += step) {
         const cell = removed[i];
-        const [cr, cg, cb] = this.matColor(cell.m, cell.x, cell.y, cell.y);
+        const [cr, cg, cb] = GameyTerrain.color(cell.m);
         const ang = Math.atan2(cell.y - cy, cell.x - cx) + (Math.random() - 0.5) * 0.8;
         const spd = 1.2 + Math.random() * 3.5;
         this.debris.push({
@@ -1190,8 +675,13 @@
       for (let x = margin; x < W - margin; x += 3) {
         const y = this.surfaceY(x);
         if (y < 90 || y > H - 65) continue;
-        const slope = Math.abs(this.surfaceY(x - 10) - this.surfaceY(x + 10));
-        if (slope > 26) continue;
+        let lo = y, hi = y;
+        for (let dx = -7; dx <= 7; dx++) {
+          const s = this.surfaceY(x + dx);
+          lo = Math.min(lo, s); hi = Math.max(hi, s);
+        }
+        const slope = hi - lo;
+        if (slope > 12) continue;
         // Prefer flatter shelves a bit (Worms-ish, not pure random)
         const score = slope + Math.abs(y - (H * 0.55));
         candidates.push({ x, score });
@@ -1229,32 +719,6 @@
       return picked;
     }
 
-    /** Light local flatten under a spawn — same materials, just standable. */
-    softenSpawnAt(sx) {
-      const lo = Math.max(8, (sx - 36) | 0);
-      const hi = Math.min(W - 9, (sx + 36) | 0);
-      let avg = 0, n = 0;
-      for (let x = lo; x <= hi; x++) { avg += this.surfaceY(x); n++; }
-      avg = Math.max(120, Math.min(H - 80, (avg / n) | 0));
-      for (let x = lo; x <= hi; x++) {
-        const t = 1 - Math.abs(x - sx) / 36;
-        const target = (Phaser.Math.Linear(this.surfaceY(x), avg, Math.max(0, t) * t * 0.5)) | 0;
-        // Raise/lower mask surface toward target without changing mat identity much
-        let top = this.surfaceY(x);
-        if (target < top) {
-          for (let y = target; y < top; y++) {
-            this.setSolid(x, y, 1);
-            if (!this.mat[this.idx(x, y)]) this.mat[this.idx(x, y)] = 1;
-          }
-        } else if (target > top) {
-          for (let y = top; y < target; y++) {
-            this.setSolid(x, y, 0);
-            this.mat[this.idx(x, y)] = 0;
-          }
-        }
-      }
-    }
-
     placeCukes() {
       for (const c of this.cukes) {
         try { c.sprite?.destroy(); } catch (_) {}
@@ -1269,8 +733,6 @@
       };
       const seed = this.terrainSeed || 1;
       const xs = this.pickSpawnXs(8, seed);
-      for (const x of xs) this.softenSpawnAt(x);
-      this.paintTerrain();
 
       // Assign 8 scattered Xs to units (mixed teams across the map)
       const rnd = this.spawnRng(seed + 4242);
@@ -2084,31 +1546,6 @@
           g.fillStyle(0x4a3060, 0.85);
           g.fillCircle(f.x, f.y, 2.4);
         }
-      }
-      // Wreck outline accents (hull is wood in the mask)
-      const w = this._wreckProps;
-      if (w) {
-        const bowX = w.x + w.facing * w.len;
-        const sternX = w.x - w.facing * w.len;
-        g.lineStyle(2, 0x3a2210, 0.85);
-        // Deck line
-        g.beginPath();
-        g.moveTo(sternX, w.deckY);
-        g.lineTo(bowX, w.deckY - 4);
-        g.strokePath();
-        // Keel curve hint (polyline — Phaser Graphics has no quadraticCurveTo)
-        g.lineStyle(2.2, 0x2a1808, 0.75);
-        g.beginPath();
-        g.moveTo(sternX + w.facing * 6, w.deckY + w.keelDepth - 2);
-        g.lineTo(w.x, w.deckY + w.keelDepth + 4);
-        g.lineTo(bowX - w.facing * 4, w.deckY + 6);
-        g.strokePath();
-        // Mast line
-        g.lineStyle(3, 0x4a2a14, 0.9);
-        g.beginPath();
-        g.moveTo(w.x - w.facing * 6, w.deckY - 2);
-        g.lineTo(w.x - w.facing * 6 + w.lean * w.mastH, w.deckY - 2 - w.mastH);
-        g.strokePath();
       }
     }
 

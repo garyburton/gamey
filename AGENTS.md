@@ -30,7 +30,9 @@ No bundler. Static files only.
 ```
 index.html      # shell, lobby, mobile controls, Phaser + PeerJS CDN
 net.js          # PeerJS lobby, roster sync, host/guest messaging
-game.js         # scene, terrain, ballistics, 4v4, net hooks
+game.js         # scene, ballistics, flora, 4v4, net hooks
+terrain.js      # seeded map generator + terrain painter (no DOM)
+tools/          # check-terrain.js (node)
 assets/
   cuke-red.png  # 4×48×56 spritesheet: idle, bob, blink, charge
   cuke-blue.png
@@ -55,7 +57,7 @@ Must be served over HTTP (module-free, but relative `assets/` need a server).
 
 ## Architecture notes
 
-- **Terrain:** `Uint8Array` mask + parallel `mat` + `paintTerrain()` uploads a canvas texture each carve. Generator is **heightfield-first** (see below) — not a whole-map density field.
+- **Terrain:** `Uint8Array` mask + parallel `mat`; `paintTerrain()` uploads a canvas texture each carve. Generator and painter live in `terrain.js` (see below).
 - **Sim:** custom gravity / current / circle carve; turn phases `aim → flight → settle → aim`.
 - **Cukes:** 4 per team, WA-scale sprites (`CUKE_SCALE=0.30` → ~17px; collision `BODY_R=9` like WA ~9×16). Face aim via `flipX`. Turn order R0→B0→R1→B1…
 - **Projectile:** weapon sprites + trail Graphics. Lifetime cap; always `clearProjectile()` before nulling.
@@ -63,49 +65,41 @@ Must be served over HTTP (module-free, but relative `assets/` need a server).
 - **Net:** Host simulates; guest sends `input` / receives `snap`+`carve`. Host=team 0, guest=team 1.
 - **Debug hooks:** `window.__gamey`, `__cukes()`, `__explode(x,y)`, `__phase()`, `GameyNet`.
 
-## Terrain generation (`generateTerrain`)
+## Terrain generation (`terrain.js`)
 
-Team17’s WA generator is unpublished (LEV = seed only). We use a **heightfield-first** pipeline inspired by community notes (Fietkau fBm for *caves*, irregular landmarks for silhouette) — not stamped circle swiss-cheese and not a pure 2D density fill.
+Pure, seeded, DOM-free module (`GameyTerrain.generate / paint`), so host and guest build the same map and Node can run it. `game.js` only calls it and places flora. There is no sky: everything above the dirt is water column.
 
-**Materials (`mat`):** `0` air · `1` sand · `2` rock · `3` coral · `4` shellbed · `5` wood (wreck).
-
-**Water:** dirt fills to `H-1`. `waterY = H - 14` is a thin overlay/drown line — not a blank air strip or thick bottom border.
+**Buffers:** `mask` (collision) · `mat` (`1` sand, `2` rock, `3` coral, `4` shell, `5` wood) · `back` (cave wall behind air) · `deco` (sail, ribs, rigging, rails — no collision) · `tone` (wood detail).
 
 ### Pipeline (order matters)
 
-1. **Irregular 1D surface silhouette** — walk X with uneven gaps (~90–260px). Pick mixed height kinds (peak / high / mid / low / trough) in a **moderate** band (~110–335). Bias against strict peak↔trough alternation (that reads as a sine tooth). Soft-guarantee ≥1 peak and ≥1 trough if the walk missed them. Cosine-interpolate marks; add light 1D fBm crust only. Kill lone 1px spikes. **Do not** stack large sines, force even peak/trough/peak, or run aggressive midpoint-displacement / wide blur (washes hills into one slope). There is no sky — the open area above the dirt is water column.
-2. **Fill** — solid from `heights[x]` down to canvas bottom.
-3. **Local caves** — anisotropic domain-warped fBm pockets below the surface (high threshold ~0.64/0.40, roof margin, skip seabed slab). Target caveShare ~2–6%. Reject anything that opens a map-wide underground air row.
-4. **Worm tunnels + surface undercuts** — meandering disks with noise-jittered edges (not ellipse stamps); jagged under-surface bites with leftover pillars. Local only — never full-width ovals.
-5. **Morph cleanup** — `scratch.set(mask)` first (zero-init scratch then `mask.set(scratch)` deletes the seabed border). 2-pass close/open on interior. Soft surface blend only for 1–2px feathers (`|Δ|≤4`). Cull floaters `<260` cells that don’t touch the floor. Re-force bottom ~12 rows solid.
-6. **Base materials** — depth + 2D fBm mottling (sand/rock/shell). No hard `((y/N)%K)` stripe bands.
-7. **Feature stamps AFTER materials** (so morph/materials don’t wipe them):
-   - `placeCoralBeds` — 3–5 coral mound patches (mat=3) + a few shell beds (mat=4) on gentle flats.
-   - `placeWreck` — one side-view ship on the seabed: pointed bow, blunt stern, hollow hold, cabin, leaning mast + spar, portholes (mat=5 wood). Drawn above the dirt so it reads as a wreck, not a brown blob.
-8. **Flora** — seaweed clumps; anemones + fan coral on coral mats; shells on flats/shell beds. Sway with current in `drawFlora`.
-9. **Paint** — `matColor` + mild AO + surface highlight → terrain texture.
+1. **Seabed** — 1D irregular hills: uneven gaps, cosine-interpolated, coherent fBm crust.
+2. **Four slots** — `wreck`, `grotto`, `arch`, plus `wave` or `stack`, shuffled. Grotto takes an inner slot; its mouth faces away from the wreck. Footing is levelled to an incline, not flattened.
+3. **Landforms** — hand-drawn polygons in local coords, roughened per seed; plus loose boulders and one burrow into the steepest free hillside.
+4. **Domain-warped rasterise** — this is what turns polygons into rock. Subtractive polygons set `back`.
+5. **Entrance** — always dig a corridor out of the grotto mouth and up to open water.
+6. **Cleanup** — despeckle, then drop every solid region not joined to the seabed.
+7. **Coral + shell beds** — measured from a surface snapshot.
+8. **Wreck** — rasterised without warp: listing hull, bow buried, snapped mast, stove-in deck with ribs.
+9. **Paint** — distance-to-open-water field: lit crust, outline, topsoil band, stone cells, cave wall shading.
 
-### Failure shapes already burned once (don’t reintroduce)
+### Failure shapes already burned once (don't reintroduce)
 
 | Bad look | Cause |
 |----------|--------|
-| Vertical barcode | Per-column height + flora every N px |
-| Floating ovals / swiss cheese | Many random `carveCircle` / ellipse stamps |
-| Map-wide cave strip | Pure 2D density + Y-fade as the *whole* fill |
-| Blank / thick bottom border | Air under a water Y, or morph into a zeroed scratch |
-| Feathery surface | High-freq fractal surface without soft blend |
-| Sine-tooth silhouette | Strict alternate peak/trough on even gaps, extreme amps |
-| “Basically smooth” hill | Over-blur / midpoint-displace after landmarks; judging span alone |
-| Oval chamber look | Ellipse stamps for caves — use worm tunnels + noise jitter instead |
-| Unreadable wreck blob | Hull buried in dirt with no bow/stern/mast silhouette |
+| Grain/fuzz everywhere, "tuning does nothing" | `sin()` hash used as noise without interpolation (white noise) |
+| Thin towers/stalks | Stamping beds while re-reading the surface you just raised |
+| Cave wall hanging in open water | Cavern with two mouths frees the roof, and the floater cull deletes it |
+| Cave you can't get into | Neighbouring hills bury the mouth |
+| Oval or sausage caves | Ellipse/disc stamps buried in a solid slab, with no mouth or back wall |
+| Unreadable wreck | Built from per-column fills instead of a drawn silhouette |
+| Sine-tooth hills | Alternating peak/trough on even gaps |
 
 ### QA checklist for gen tweaks
 
-- Regenerate several seeds; plot **mask** `surfaceY` (not canvas RGB — sprites/UI fool PIL).
-- `bottomAir ≈ 0`; no underground row with huge air% across most columns.
-- Modest `caveShare`; coral/wood counts non-zero after feature stamps.
-- Skyline irregular (low lag autocorr, uneven peak spacing); span in a moderate band.
-- Dump overview + silhouette; **look at the pixels**. Don’t trust vision models on canvas dumps.
+- `node tools/check-terrain.js 200` — cave access, spawn spots, bottom air.
+- Render several seeds and **look at them** (in-game canvas dump after `resetMatch(seed)`).
+- Blast the wreck and a cave; confirm walls and sails clear with the crater.
 
 ## Hard pitfalls (do not reintroduce)
 
