@@ -344,7 +344,7 @@
         for (let y = heights[x]; y < H; y++) this.setSolid(x, y, 1);
       }
 
-      // --- 2) Selective caves: warped noise pockets, NOT a continuous band ---
+      // --- 2) Selective caves: warped noise pockets (organic, not ovals) ---
       for (let x = 2; x < W - 2; x++) {
         const top = heights[x];
         const xRel = x * invW;
@@ -363,58 +363,60 @@
         }
       }
 
-      // --- 3) Chambers + short tunnels (local, not full-width) ---
-      const nChambers = 2 + (rnd() * 2) | 0;
-      for (let k = 0; k < nChambers; k++) {
-        const cx = (100 + rnd() * (W - 200)) | 0;
-        const top = heights[cx];
-        const cy = top + 28 + (rnd() * Math.max(20, H - top - 90)) | 0;
-        if (cy > H - 45) continue;
-        const rx = 14 + (rnd() * 18) | 0;
-        const ry = 9 + (rnd() * 12) | 0;
-        for (let y = cy - ry; y <= cy + ry; y++) {
-          for (let x = cx - rx; x <= cx + rx; x++) {
+      // --- 3) Worm tunnels + surface undercuts (meander, not ellipse stamps) ---
+      const digDisk = (cx, cy, r, minRoof) => {
+        const r2 = r * r;
+        for (let y = (cy - r) | 0; y <= (cy + r) | 0; y++) {
+          for (let x = (cx - r) | 0; x <= (cx + r) | 0; x++) {
             if (x < 3 || x >= W - 3 || y < 3 || y >= H - 22) continue;
-            const nx = (x - cx) / rx, ny = (y - cy) / ry;
-            if (nx * nx + ny * ny > 1) continue;
-            if (y < heights[x] + 12) continue; // keep roof
+            const dx = x - cx, dy = y - cy;
+            if (dx * dx + dy * dy > r2) continue;
+            if (y < heights[Phaser.Math.Clamp(x | 0, 0, W - 1)] + minRoof) continue;
+            // Jitter edge with noise so discs aren't clean circles
+            if (dx * dx + dy * dy > r2 * (0.72 + fbm2(x * 0.05, y * 0.05) * 0.35)) continue;
             this.setSolid(x, y, 0);
             this.mat[this.idx(x, y)] = 0;
           }
         }
-        // Short horizontal tunnel stub from chamber
-        if (rnd() > 0.35) {
-          const dir = rnd() > 0.5 ? 1 : -1;
-          const len = 18 + (rnd() * 28) | 0;
-          const ty = cy + ((rnd() - 0.5) * 8) | 0;
-          for (let t = 0; t < len; t++) {
-            const x = cx + dir * t;
-            if (x < 4 || x >= W - 4) break;
-            for (let dy = -4; dy <= 4; dy++) {
-              const y = ty + dy;
-              if (y < heights[x] + 12 || y >= H - 22) continue;
-              if (dy * dy + (t > len - 4 ? (t - (len - 4)) : 0) > 18) continue;
-              this.setSolid(x, y, 0);
-              this.mat[this.idx(x, y)] = 0;
-            }
-          }
+      };
+      const nWorms = 2 + (rnd() * 2) | 0;
+      for (let w = 0; w < nWorms; w++) {
+        let x = 80 + rnd() * (W - 160);
+        const top0 = heights[x | 0];
+        let y = top0 + 30 + rnd() * Math.max(24, H - top0 - 100);
+        if (y > H - 50) continue;
+        let ang = (rnd() - 0.5) * 1.2; // mostly horizontal wander
+        const steps = 28 + (rnd() * 40) | 0;
+        for (let s = 0; s < steps; s++) {
+          const rad = 3.2 + rnd() * 3.8 + Math.sin(s * 0.35) * 1.2;
+          digDisk(x, y, rad, 11);
+          ang += (rnd() - 0.5) * 0.45;
+          ang = Phaser.Math.Clamp(ang, -1.1, 1.1);
+          x += Math.cos(ang) * 4.2;
+          y += Math.sin(ang) * 3.2 + (fbm(s * 0.2 + w) - 0.5) * 2;
+          if (x < 40 || x >= W - 40 || y > H - 40) break;
+          const roof = heights[Phaser.Math.Clamp(x | 0, 0, W - 1)] + 12;
+          if (y < roof) y = roof + 2;
         }
       }
-
-      // --- 4) Overhang undercut arches ---
-      const nArches = 2 + (rnd() > 0.5 ? 1 : 0);
-      for (let k = 0; k < nArches; k++) {
-        const cx = (120 + rnd() * (W - 240)) | 0;
-        const top = heights[cx];
-        const rx = 28 + (rnd() * 24) | 0;
-        const ry = 11 + (rnd() * 10) | 0;
-        const cy = top + ry + 14;
-        for (let y = cy - ry; y <= cy + ry; y++) {
-          for (let x = cx - rx; x <= cx + rx; x++) {
-            if (x < 2 || x >= W - 2 || y < 2 || y >= H - 25) continue;
-            const nx = (x - cx) / rx, ny = (y - cy) / ry;
-            if (nx * nx + ny * ny > 1) continue;
-            if (y < top + 9) continue;
+      // Surface undercuts: chew a jagged bite under the skyline (arch-like, not oval)
+      const nCuts = 2 + (rnd() > 0.4 ? 1 : 0);
+      for (let k = 0; k < nCuts; k++) {
+        const cx = (130 + rnd() * (W - 260)) | 0;
+        const width = 34 + (rnd() * 36) | 0;
+        for (let dx = -width; dx <= width; dx++) {
+          const x = cx + dx;
+          if (x < 4 || x >= W - 4) continue;
+          const t = Math.abs(dx) / (width + 1);
+          const top = heights[x];
+          // Depth profile: deeper mid, ragged edges via noise
+          const bite = (8 + (1 - t * t) * 14 + (fbm2(x * 0.04 + k, 2.2) - 0.5) * 6) | 0;
+          const y0 = top + 8;
+          const y1 = top + 8 + bite;
+          for (let y = y0; y <= y1; y++) {
+            if (y >= H - 28) break;
+            // Leave some pillars / teeth
+            if (fbm2(x * 0.09 + k, y * 0.08) > 0.78 && t > 0.25 && t < 0.75) continue;
             this.setSolid(x, y, 0);
             this.mat[this.idx(x, y)] = 0;
           }
@@ -564,55 +566,106 @@
     }
 
     placeWreck(rnd) {
-      // One half-buried wreck: wood hull in the dirt + carved hold + flora props
-      const facing = rnd() > 0.5 ? 1 : -1;
-      const cx = (160 + rnd() * (W - 320)) | 0;
-      const top = this.surfaceY(cx);
-      // Prefer mid/low slopes so it reads as beached/buried
-      const bury = 2 + (rnd() * 8) | 0;
-      const cy = Math.min(H - 50, top + bury);
-      const len = 48 + (rnd() * 26) | 0;
-      const hullH = 16 + (rnd() * 8) | 0;
-      // Wood rim + fill
+      // Clear side-view ship silhouette sitting on the seabed (partially sunk).
+      const facing = rnd() > 0.5 ? 1 : -1; // bow points this way
+      const cx = (180 + rnd() * (W - 360)) | 0;
+      // Prefer a gentler shelf so the hull reads above the dirt
+      let bestX = cx, bestScore = 1e9;
+      for (let tries = 0; tries < 12; tries++) {
+        const x = (160 + rnd() * (W - 320)) | 0;
+        const y = this.surfaceY(x);
+        const slope = Math.abs(this.surfaceY(x - 20) - this.surfaceY(x + 20));
+        const score = slope * 3 + Math.abs(y - 240);
+        if (score < bestScore && y > 130 && y < H - 80) {
+          bestScore = score; bestX = x;
+        }
+      }
+      const top = this.surfaceY(bestX);
+      const len = 70;           // half-length ~70 → ~140px ship
+      const deckLift = 16;      // deck clearly above local surface
+      const keelDepth = 22;     // deeper midships
+      const deckY = top - deckLift;
+      const setWood = (x, y) => {
+        if (x < 4 || x >= W - 4 || y < 4 || y >= H - 12) return;
+        this.setSolid(x, y, 1);
+        this.mat[this.idx(x, y)] = 5;
+      };
+      const clearAir = (x, y) => {
+        if (x < 4 || x >= W - 4 || y < 4 || y >= H - 12) return;
+        this.setSolid(x, y, 0);
+        this.mat[this.idx(x, y)] = 0;
+      };
+
+      // Carve a shallow trench around the ship so wood reads against water, not sand
+      for (let t = -len - 6; t <= len + 6; t++) {
+        const x = bestX + t;
+        if (x < 4 || x >= W - 4) continue;
+        const localTop = this.surfaceY(x);
+        for (let y = localTop - 2; y < deckY + keelDepth + 4; y++) {
+          if (y >= H - 14) break;
+          // leave seabed below the keel alone outside the hull band
+          if (Math.abs(t) > len + 2 && y > localTop + 2) continue;
+          clearAir(x, y);
+        }
+      }
+
+      // Hull: classic boat profile — pointed bow, fuller stern, curved keel
       for (let t = -len; t <= len; t++) {
-        const x = cx + t;
-        if (x < 6 || x >= W - 6) continue;
-        const edge = 1 - Math.abs(t) / (len + 1);
-        if (edge < 0.08) continue;
-        const localH = (hullH * Math.sqrt(Math.max(0, edge))) | 0;
-        for (let dy = -localH; dy <= (localH * 0.45) | 0; dy++) {
-          const y = cy + dy;
-          if (y < 4 || y >= H - 14) continue;
-          // Hull shell (thicker at keel)
-          const isShell = dy >= localH - 2 || dy <= -localH + 2
-            || Math.abs(t) > len - 4
-            || (dy > 0 && (dy + Math.abs(t) * 0.08) > localH * 0.2);
-          if (isShell) {
-            this.setSolid(x, y, 1);
-            this.mat[this.idx(x, y)] = 5; // wood
-          } else if (dy < 0) {
-            // Hollow hold
-            this.setSolid(x, y, 0);
-            this.mat[this.idx(x, y)] = 0;
-          }
+        const x = bestX + t;
+        const u = t / len; // -1 … +1
+        const uf = u * facing;
+        // Beam: narrow at bow, fuller mid, blunt stern
+        let beam;
+        if (uf > 0.45) beam = Math.max(0.05, 1 - Math.pow((uf - 0.45) / 0.55, 1.15));
+        else if (uf < -0.65) beam = 0.62 + 0.28 * ((uf + 1) / 0.35);
+        else beam = 0.92 + 0.08 * Math.cos(uf * Math.PI);
+        beam = Math.max(0.08, Math.min(1, beam));
+        const keel = deckY + (keelDepth * (0.35 + 0.65 * beam)) | 0;
+        const sheer = deckY - ((uf > 0.65 ? 5 : 0) + (1 - Math.abs(u)) * 1.5) | 0;
+        // Fill hull wood between deck and keel — keep mostly solid so silhouette reads
+        for (let y = sheer; y <= keel; y++) {
+          setWood(x, y);
+        }
+        // Rail / gunwale bump on deck
+        setWood(x, sheer - 1);
+        if (Math.abs(u) < 0.85) setWood(x, sheer - 2);
+      }
+
+      // Cabin box midships
+      const cabinX0 = bestX - facing * 8;
+      for (let dx = -10; dx <= 14; dx++) {
+        for (let dy = 1; dy <= 12; dy++) {
+          setWood(cabinX0 + dx, deckY - dy);
         }
       }
-      // Broken mast stump (solid wood sticking up)
-      const mastX = cx + facing * ((rnd() * 12) | 0);
-      const mastTop = this.surfaceY(mastX);
-      for (let dy = 1; dy <= 26 + (rnd() * 12) | 0; dy++) {
-        const y = mastTop - dy;
-        if (y < 4) break;
-        for (let dx = -1; dx <= 1; dx++) {
-          this.setSolid(mastX + dx, y, 1);
-          this.mat[this.idx(mastX + dx, y)] = 5;
+
+      // Broken mast leaning toward stern
+      const mastX = bestX - facing * 6;
+      const mastBase = deckY - 2;
+      const mastH = 34 + (rnd() * 10) | 0;
+      const lean = -facing * 0.35;
+      for (let i = 0; i < mastH; i++) {
+        const x = (mastX + lean * i) | 0;
+        const y = mastBase - i;
+        setWood(x, y);
+        setWood(x + 1, y);
+        if (i > mastH * 0.45 && i < mastH * 0.55) {
+          // Broken spar crosspiece
+          for (let s = -12; s <= 8; s++) setWood(x + s, y);
         }
       }
-      // Flora props: ribs / bow / broken spar (drawn each frame)
+
+      // Portholes (air circles on hull side)
+      for (let p = -2; p <= 2; p++) {
+        const px = bestX + p * 16;
+        const py = deckY + 6;
+        for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) {
+          if (dx * dx + dy * dy <= 5) clearAir(px + dx, py + dy);
+        }
+      }
+
       this._wreckProps = {
-        x: cx, y: cy, len, facing, hullH,
-        lean: (rnd() - 0.5) * 0.35,
-        spar: 20 + (rnd() * 16) | 0,
+        x: bestX, deckY, len, facing, keelDepth, mastH, lean,
       };
     }
 
@@ -722,9 +775,9 @@
       if (m === 4) { // shell bed
         return [(210 - depth * 20) | 0, (190 - depth * 20) | 0, (160 - depth * 10) | 0];
       }
-      if (m === 5) { // wreck wood
-        const warm = 96 + n * 28 - depth * 18;
-        return [(warm + 38) | 0, (warm + 8) | 0, (warm - 25) | 0];
+      if (m === 5) { // wreck wood — darker, distinct from sand
+        const warm = 72 + n * 22 - depth * 12;
+        return [(warm + 48) | 0, (warm + 14) | 0, (warm - 8) | 0];
       }
       // Sand: mostly flat tone + soft 2D mottling (no layered stripe bands)
       const base = 168 - depth * 28 + (n - 0.5) * 18;
@@ -2032,23 +2085,30 @@
           g.fillCircle(f.x, f.y, 2.4);
         }
       }
-      // Broken spar / bow detail for wreck (wood is in the mask)
+      // Wreck outline accents (hull is wood in the mask)
       const w = this._wreckProps;
       if (w) {
-        const sway = Math.sin(this.t * 0.7 + w.lean) * 1.5;
-        g.lineStyle(3.2, 0x6a4028, 0.92);
+        const bowX = w.x + w.facing * w.len;
+        const sternX = w.x - w.facing * w.len;
+        g.lineStyle(2, 0x3a2210, 0.85);
+        // Deck line
         g.beginPath();
-        g.moveTo(w.x - w.facing * 8, w.y - w.hullH + 2);
-        g.lineTo(w.x + w.facing * (w.spar * 0.6) + sway, w.y - w.hullH - w.spar * 0.35);
+        g.moveTo(sternX, w.deckY);
+        g.lineTo(bowX, w.deckY - 4);
         g.strokePath();
-        g.lineStyle(2, 0x8a5a38, 0.7);
-        for (let i = -2; i <= 2; i++) {
-          const bx = w.x + i * 10;
-          g.beginPath();
-          g.moveTo(bx, w.y - 2);
-          g.lineTo(bx + w.facing * 4, w.y - w.hullH + 4);
-          g.strokePath();
-        }
+        // Keel curve hint (polyline — Phaser Graphics has no quadraticCurveTo)
+        g.lineStyle(2.2, 0x2a1808, 0.75);
+        g.beginPath();
+        g.moveTo(sternX + w.facing * 6, w.deckY + w.keelDepth - 2);
+        g.lineTo(w.x, w.deckY + w.keelDepth + 4);
+        g.lineTo(bowX - w.facing * 4, w.deckY + 6);
+        g.strokePath();
+        // Mast line
+        g.lineStyle(3, 0x4a2a14, 0.9);
+        g.beginPath();
+        g.moveTo(w.x - w.facing * 6, w.deckY - 2);
+        g.lineTo(w.x - w.facing * 6 + w.lean * w.mastH, w.deckY - 2 - w.mastH);
+        g.strokePath();
       }
     }
 

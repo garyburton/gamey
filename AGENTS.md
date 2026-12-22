@@ -73,15 +73,15 @@ Team17’s WA generator is unpublished (LEV = seed only). We use a **heightfield
 
 ### Pipeline (order matters)
 
-1. **Irregular 1D skyline** — walk X with uneven gaps (~90–260px). Pick mixed height kinds (peak / high / mid / low / trough) in a **moderate** band (~110–335). Bias against strict peak↔trough alternation (that reads as a sine tooth). Soft-guarantee ≥1 peak and ≥1 trough if the walk missed them. Cosine-interpolate marks; add light 1D fBm crust only. Kill lone 1px spikes. **Do not** stack large sines, force even peak/trough/peak, or run aggressive midpoint-displacement / wide blur (washes hills into one slope).
+1. **Irregular 1D surface silhouette** — walk X with uneven gaps (~90–260px). Pick mixed height kinds (peak / high / mid / low / trough) in a **moderate** band (~110–335). Bias against strict peak↔trough alternation (that reads as a sine tooth). Soft-guarantee ≥1 peak and ≥1 trough if the walk missed them. Cosine-interpolate marks; add light 1D fBm crust only. Kill lone 1px spikes. **Do not** stack large sines, force even peak/trough/peak, or run aggressive midpoint-displacement / wide blur (washes hills into one slope). There is no sky — the open area above the dirt is water column.
 2. **Fill** — solid from `heights[x]` down to canvas bottom.
 3. **Local caves** — anisotropic domain-warped fBm pockets below the surface (high threshold ~0.64/0.40, roof margin, skip seabed slab). Target caveShare ~2–6%. Reject anything that opens a map-wide underground air row.
-4. **Chambers + arches** — 2–3 oval chambers with optional short tunnel stubs; 2–3 shallow undercut arches with a thick roof. Local only — never full-width.
-5. **Morph cleanup** — `scratch.set(mask)` first (zero-init scratch then `mask.set(scratch)` deletes the seabed border). 2-pass close/open on interior. Light skyline blend only for 1–2px feathers (`|Δ|≤4`). Cull floaters `<260` cells that don’t touch the floor. Re-force bottom ~12 rows solid.
+4. **Worm tunnels + surface undercuts** — meandering disks with noise-jittered edges (not ellipse stamps); jagged under-surface bites with leftover pillars. Local only — never full-width ovals.
+5. **Morph cleanup** — `scratch.set(mask)` first (zero-init scratch then `mask.set(scratch)` deletes the seabed border). 2-pass close/open on interior. Soft surface blend only for 1–2px feathers (`|Δ|≤4`). Cull floaters `<260` cells that don’t touch the floor. Re-force bottom ~12 rows solid.
 6. **Base materials** — depth + 2D fBm mottling (sand/rock/shell). No hard `((y/N)%K)` stripe bands.
 7. **Feature stamps AFTER materials** (so morph/materials don’t wipe them):
    - `placeCoralBeds` — 3–5 coral mound patches (mat=3) + a few shell beds (mat=4) on gentle flats.
-   - `placeWreck` — one half-buried wood hull (mat=5) with carved hold, mast stump, and `_wreckProps` spar/ribs drawn in `drawFlora`.
+   - `placeWreck` — one side-view ship on the seabed: pointed bow, blunt stern, hollow hold, cabin, leaning mast + spar, portholes (mat=5 wood). Drawn above the dirt so it reads as a wreck, not a brown blob.
 8. **Flora** — seaweed clumps; anemones + fan coral on coral mats; shells on flats/shell beds. Sway with current in `drawFlora`.
 9. **Paint** — `matColor` + mild AO + surface highlight → terrain texture.
 
@@ -93,9 +93,11 @@ Team17’s WA generator is unpublished (LEV = seed only). We use a **heightfield
 | Floating ovals / swiss cheese | Many random `carveCircle` / ellipse stamps |
 | Map-wide cave strip | Pure 2D density + Y-fade as the *whole* fill |
 | Blank / thick bottom border | Air under a water Y, or morph into a zeroed scratch |
-| Feathery surface | High-freq fractal skyline without soft blend |
-| Sine-tooth skyline | Strict alternate peak/trough on even gaps, extreme amps |
+| Feathery surface | High-freq fractal surface without soft blend |
+| Sine-tooth silhouette | Strict alternate peak/trough on even gaps, extreme amps |
 | “Basically smooth” hill | Over-blur / midpoint-displace after landmarks; judging span alone |
+| Oval chamber look | Ellipse stamps for caves — use worm tunnels + noise jitter instead |
+| Unreadable wreck blob | Hull buried in dirt with no bow/stern/mast silhouette |
 
 ### QA checklist for gen tweaks
 
