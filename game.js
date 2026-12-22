@@ -5,7 +5,8 @@
   const GRAVITY = 0.16;
   const MAX_POWER = 14;
   const BODY_R = 9; // ~WA coffin (9×16); was 14 with oversized sprites
-  const CUKE_W = 26, CUKE_H = 34; // tools/make-cukes.py — 1 texel = 1 world px
+  const MAX_CURRENT = 0.09;
+  const CUKE_W = 32, CUKE_H = 34, CUKE_FRAMES = 7; // tools/make-cukes.py — 1 texel = 1 world px
   const CUKE_HEAD = 9; // the sprite stands taller than the walking circle; shots can hit the head
   const TURN_TIME = 30;
   const AIM_SPEED = 0.045;
@@ -90,10 +91,14 @@
         });
       };
       // idle: bob + occasional blink
-      mk('red-idle', 'cuke-red', [0, 1, 2, 3, 0, 1, 2, 3, 0, 4, 2, 3], 6);
-      mk('blue-idle', 'cuke-blue', [0, 1, 2, 3, 0, 1, 2, 3, 0, 4, 2, 3], 6);
-      mk('red-charge', 'cuke-red', [5, 6], 9);
-      mk('blue-charge', 'cuke-blue', [5, 6], 9);
+      // one set per lean row: key = `${team}-${pose}-${row}`
+      for (let row = 0; row < 5; row++) {
+        for (const team of ['red', 'blue']) {
+          const f = (list) => list.map((i) => row * CUKE_FRAMES + i);
+          mk(`${team}-idle-${row}`, `cuke-${team}`, f([0, 1, 2, 3, 0, 1, 2, 3, 0, 4, 2, 3]), 6);
+          mk(`${team}-charge-${row}`, `cuke-${team}`, f([5, 6]), 9);
+        }
+      }
       mk('torpedo-spin', 'torpedo', [0, 1, 2], 12);
       mk('depth-spin', 'depth-charge', [0, 1, 2], 10);
       mk('sticky-pulse', 'sticky', [0, 1, 2], 8);
@@ -157,19 +162,16 @@
       this.booms = [];
 
       this.terrainImage = this.add.image(W / 2, H / 2, 'bubble').setDepth(0).setAlpha(0);
-      this.bubbleEmitter = this.add.particles(0, 0, 'bubble', {
-        x: { min: 0, max: W },
-        y: H + 10,
-        lifespan: 5200,
-        speedY: { min: -48, max: -14 },
-        speedX: { min: -12, max: 12 },
-        scale: { start: 0.4, end: 0.06 },
-        alpha: { start: 0.28, end: 0 },
-        frequency: 90,
-        tint: 0xa8e4ff,
-        advance: 2500,
-      }).setDepth(5);
-
+      // ambient bubbles + motion streaks are drawn by hand so the current can carry them
+      this.flowK = 0;   // current as -1..1, eased so scenery swings round rather than snapping
+      this.flow = 0;    // accumulated drift distance
+      this.risers = Array.from({ length: 46 }, () => ({
+        x: Math.random() * W, y: Math.random() * H, r: 0.6 + Math.random() * 1.5,
+        rise: 0.2 + Math.random() * 0.6, phase: Math.random() * 6.3,
+      }));
+      this.streaks = Array.from({ length: 34 }, () => ({
+        x: Math.random() * W, y: 20 + Math.random() * (H - 60), v: 0.6 + Math.random() * 0.9, len: 0.6 + Math.random(),
+      }));
       this.cukeLights = [];
       this.waterGfx = this.add.graphics().setDepth(-1);
       this.waterOverlay = this.add.graphics().setDepth(6);
@@ -401,7 +403,8 @@
       rays.clear();
       const strength = this.terrain?.themeName === 'abyss' ? 0.45 : 1;
       for (let i = 0; i < 7; i++) {
-        const x = ((i * 157 + this.t * 7) % (W + 260)) - 130 + Math.sin(this.t * 0.4 + i) * 14;
+        const span = W + 260;
+        const x = (((i * 157 + this.flow * 0.3) % span) + span) % span - 130 + Math.sin(this.t * 0.4 + i) * 14;
         const w = 22 + (i % 3) * 17;
         const a = (0.028 + 0.018 * Math.sin(this.t * 0.8 + i * 2.3)) * strength;
         for (let k = 0; k < 3; k++) { // three nested shafts = soft edges
@@ -414,10 +417,10 @@
 
       // Moving caustic dapples (drift with current)
       const t = this.t;
-      const drift = t * (22 + this.current * 140);
+      const wrap = (v, m) => ((v % m) + m) % m;
       for (let i = 0; i < 36; i++) {
         const baseX = (i * 89.3 + 40) % (W + 80);
-        const x = ((baseX + drift * (0.6 + (i % 5) * 0.12)) % (W + 80)) - 40;
+        const x = wrap(baseX + this.flow * (0.6 + (i % 5) * 0.12), W + 80) - 40;
         const y = 30 + ((i * 67.1 + t * 8) % (H - 60));
         const pulse = 0.5 + 0.5 * Math.sin(t * 2.1 + i * 0.7);
         const a = 0.025 + pulse * 0.04;
@@ -428,7 +431,7 @@
       }
       // Secondary slower layer
       for (let i = 0; i < 18; i++) {
-        const x = ((i * 140 + t * (10 + this.current * 60)) % (W + 100)) - 50;
+        const x = wrap(i * 140 + this.flow * 0.45, W + 100) - 50;
         const y = 60 + (i * 97) % (H - 100);
         g.fillStyle(0xa8e4ff, 0.035 + 0.03 * Math.sin(t * 1.3 + i));
         g.fillEllipse(x, y, 70, 20);
@@ -443,9 +446,10 @@
         o.fillStyle(0x9ad8ff, 0.35);
         o.fillRect(0, wy, W, 2);
         const ripple = Math.sin(t * 2.4) * 1.2;
+        const run = ((this.flow % 20) + 20) % 20; // wavelets travel downstream
         o.lineStyle(1, 0xc8f0ff, 0.35);
-        for (let x = 0; x < W; x += 20) {
-          o.lineBetween(x, wy + ripple + Math.sin(x * 0.08 + t * 3) * 1.2, x + 10, wy + ripple);
+        for (let x = -20; x < W; x += 20) {
+          o.lineBetween(x + run, wy + ripple + Math.sin((x - this.flow) * 0.08 + t * 3) * 1.2, x + run + 10, wy + ripple);
         }
       }
     }
@@ -486,8 +490,17 @@
     updateSeaLife(dtScale) {
       const cur = this.current || 0;
       const t = this.t || 0;
+      this.flowK += (cur / MAX_CURRENT - this.flowK) * Math.min(1, 0.04 * dtScale);
+      const k = this.flowK;
+      this.flow += k * 1.8 * dtScale;
+      for (const b of this.risers) {
+        b.x = (b.x + (k * 2.2 * (0.5 + b.rise) + Math.sin(t * 1.4 + b.phase) * 0.15) * dtScale + W) % W;
+        b.y -= b.rise * dtScale;
+        if (b.y < -4) { b.y = H; b.x = Math.random() * W; }
+      }
+      for (const p of this.streaks) p.x = (p.x + k * 4.5 * p.v * dtScale + W) % W;
       for (const f of this.fish) {
-        f.x += (f.vx + cur * 18) * dtScale;
+        f.x += (f.vx + k * 1.3) * dtScale;
         f.y += Math.sin(t * f.bob + f.phase) * 0.18 * dtScale;
         if (f.x < -40) f.x = W + 40;
         if (f.x > W + 40) f.x = -40;
@@ -495,7 +508,7 @@
         if (f.y > H * 0.72) f.y = H * 0.72;
       }
       for (const p of this.plankton) {
-        p.x += (cur * 28 * p.drift + Math.sin(t * 0.7 + p.phase) * 0.15) * dtScale;
+        p.x += (k * 3 * p.drift + Math.sin(t * 0.7 + p.phase) * 0.15) * dtScale;
         p.y += (-0.08 * p.drift + Math.cos(t * 0.55 + p.phase) * 0.12) * dtScale;
         if (p.x < -4) p.x = W + 4;
         if (p.x > W + 4) p.x = -4;
@@ -509,7 +522,7 @@
           this.cukeBubbles.push({
             x: c.x + (Math.random() - 0.5) * 6,
             y: c.y - BODY_R * 0.6,
-            vx: cur * 22 + (Math.random() - 0.5) * 0.6,
+            vx: k * 1.6 + (Math.random() - 0.5) * 0.4,
             vy: -0.55 - Math.random() * 0.9,
             r: 0.55 + Math.random() * 1.15,
             life: 35 + (Math.random() * 55) | 0,
@@ -521,7 +534,7 @@
       for (const b of this.cukeBubbles) {
         b.x += b.vx * dtScale;
         b.y += b.vy * dtScale;
-        b.vx += cur * 0.4 * dtScale;
+        b.vx += k * 0.035 * dtScale;
         b.life -= dtScale;
       }
       this.cukeBubbles = this.cukeBubbles.filter((b) => b.life > 0 && b.y > -10);
@@ -533,6 +546,22 @@
       if (!g) return;
       g.clear();
       const t = this.t || 0;
+      const k = this.flowK;
+      const push = Math.abs(k);
+      // streaks: invisible in slack water, long and bright in a strong current
+      if (push > 0.12) {
+        for (const p of this.streaks) {
+          const len = (8 + 26 * push) * p.len * Math.sign(k);
+          g.lineStyle(1, 0xc8f4ff, 0.06 + 0.2 * push);
+          g.lineBetween(p.x - len, p.y, p.x, p.y);
+          g.fillStyle(0xe8fdff, 0.12 + 0.3 * push);
+          g.fillRect(p.x - 1, p.y - 0.5, 2, 1);
+        }
+      }
+      for (const b of this.risers) {
+        g.fillStyle(0xa8e4ff, 0.22);
+        g.fillCircle(b.x, b.y, b.r);
+      }
       // Plankton / motes
       for (const p of this.plankton) {
         const twinkle = 0.5 + 0.5 * Math.sin(t * 2.4 + p.phase);
@@ -652,7 +681,7 @@
           d.rest = false;
         }
         d.vy = Math.min(9, d.vy + GRAVITY * 1.1 * dtScale);
-        d.vx += this.current * 0.3 * dtScale;
+        d.vx += this.current * 0.8 * dtScale;
         const nx = d.x + d.vx * dtScale, ny = d.y + d.vy * dtScale;
         if (this.solid(nx, d.y)) d.vx *= -0.45; else d.x = nx;
         if (this.solid(d.x, ny + d.size - 1)) {
@@ -822,7 +851,7 @@
           .setOrigin(0.5, (CUKE_H - BODY_R - 1) / CUKE_H); // tentacle tips on the ground
         const halo = this.add.image(s.x, sy, s.team === 0 ? 'glow-aqua' : 'glow-lime')
           .setDepth(9.5).setBlendMode('ADD').setDisplaySize(52, 58);
-        sprite.play(s.idle);
+        sprite.play(`${s.idle}-2`);
         const label = this.add.text(s.x, sy - BODY_R - 23, s.name, {
           fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
           fontSize: '9px',
@@ -867,11 +896,16 @@
       } else {
         c.sprite.setFlipX(c.x > W / 2);
       }
+      this.setCukeAnim(c, c.pose || 'idle');
     }
 
     setCukeAnim(c, which) {
-      const key = which === 'charge' ? c.charge : c.idle;
-      if (c.sprite.anims.currentAnim?.key !== key) c.sprite.play(key);
+      c.pose = which;
+      // sheet is mirrored when the cuke faces left, so mirror the lean to match
+      const lean = Math.round(Phaser.Math.Clamp((this.flowK || 0) * 2, -2, 2)) * (c.sprite.flipX ? -1 : 1);
+      const key = `${which === 'charge' ? c.charge : c.idle}-${lean + 2}`;
+      const cur = c.sprite.anims.currentAnim?.key;
+      if (cur !== key) c.sprite.play({ key, startFrame: cur ? c.sprite.anims.currentFrame.index - 1 : 0 });
     }
 
     dropCuke(c) {
@@ -933,9 +967,15 @@
     }
 
     newCurrent() {
-      this.current = (Math.random() * 2 - 1) * 0.09;
-      const dir = this.current > 0.01 ? '→' : this.current < -0.01 ? '←' : '·';
-      ui.windLabel.textContent = `${dir} ${Math.abs(this.current * 100).toFixed(0)}`;
+      this.current = (Math.random() * 2 - 1) * MAX_CURRENT;
+      this.setWindUI();
+    }
+
+    setWindUI() {
+      const k = this.current / MAX_CURRENT;
+      const bars = Math.ceil(Math.abs(k) * 3 - 0.15); // 0-3 arrows = strength
+      const arrows = bars > 0 ? (k > 0 ? '→' : '←').repeat(bars) : '·';
+      ui.windLabel.textContent = `${arrows} ${Math.abs(this.current * 100).toFixed(0)}`;
     }
 
     setTurnUI() {
@@ -1511,6 +1551,12 @@
             this.camFx.zoom = 1; this.camFx.follow = 0.2;
             if (this.turnReveal <= 0) this.focusCuke(true);
           }
+          for (const p of this.particles) {
+            p.vx += this.flowK * 0.07;
+            p.x += p.vx; p.y += p.vy; p.vy += 0.12; p.life -= 1;
+          }
+          this.particles = this.particles.filter(p => p.life > 0);
+          this.updateDebris(dtScale);
           this.updateSeaLife(dtScale);
           this.drawWater();
           this.drawSeaLife();
@@ -1564,18 +1610,11 @@
       }
 
       for (const p of this.particles) {
+        p.vx += (this.flowK || 0) * 0.07;
         p.x += p.vx; p.y += p.vy; p.vy += 0.12; p.life -= 1;
       }
       this.particles = this.particles.filter(p => p.life > 0);
       this.updateDebris(dtScale);
-
-      // bubble drift follows current
-      if (this.bubbleEmitter && this.bubbleEmitter.particleEmitters) {
-        /* phaser 4 emitter speedX bias via frequency already; set particle x accel approx */
-      }
-      if (this.bubbleEmitter) {
-        try { this.bubbleEmitter.speedX = { min: -10 + this.current * 120, max: 10 + this.current * 120 }; } catch (_) {}
-      }
 
       for (const c of this.cukes) if (c.alive) this.syncCuke(c);
       this.updateCam(dt);
@@ -1590,8 +1629,8 @@
     drawFlora() {
       const g = this.floraGfx;
       g.clear();
-      const cur = this.current;
-      const curAmp = 14 + Math.abs(cur) * 160;
+      const k = this.flowK || 0; // -1..1
+      const push = Math.abs(k);
       for (const f of this.flora) {
         if (f.kind === 'weed') {
           for (let b = 0; b < f.blades; b++) {
@@ -1613,25 +1652,26 @@
               g.moveTo(baseX, f.y);
               for (let s = 1; s <= segs; s++) {
                 const t = s / segs;
-                const sway = cur * curAmp * t * t
-                  + Math.sin(this.t * (1.4 + Math.abs(cur) * 3.2) + bladePhase) * (3 + Math.abs(cur) * 20) * t;
+                // bend downstream; the flutter rides on top and quickens with strength
+                const sway = k * f.h * 0.7 * t * t
+                  + Math.sin(this.t * (1.3 + push * 3) + bladePhase - t * 2) * (2.4 - push) * t;
                 x = baseX + sway;
-                y = f.y - f.h * t;
+                y = f.y - f.h * t * (1 - 0.28 * push * t);
                 g.lineTo(x, y);
               }
               g.strokePath();
             }
-            g.fillStyle(0x9aefc8, 0.3 + Math.abs(cur) * 0.35);
+            g.fillStyle(0x9aefc8, 0.3 + push * 0.35);
             g.fillCircle(x, y, Math.max(2, f.thick * 0.45));
           }
         } else if (f.kind === 'anemone') {
           const cols = f.hue ? [0xff7ab0, 0xffd0e8] : [0xffb070, 0xffe0a8];
           for (let k = 0; k < 7; k++) {
             const ang = -Math.PI / 2 + (k - 3) * 0.22;
-            const sway = cur * 28 + Math.sin(this.t * 2.2 + f.phase + k) * (3 + Math.abs(cur) * 14);
+            const sway = this.flowK * f.h * 0.75 + Math.sin(this.t * (2 + push * 3) + f.phase + k) * (3 - push);
             const len = f.h + (k % 2) * 3;
-            const tx = f.x + Math.cos(ang) * len * 0.35 + sway * 0.15;
-            const ty = f.y + Math.sin(ang) * len - 2;
+            const tx = f.x + Math.cos(ang) * len * 0.35 + sway;
+            const ty = f.y + Math.sin(ang) * len * (1 - push * 0.2) - 2;
             g.lineStyle(2.4, cols[0], 0.9);
             g.beginPath(); g.moveTo(f.x, f.y - 1); g.lineTo(tx, ty); g.strokePath();
             g.fillStyle(cols[1], 0.85);
@@ -1650,11 +1690,11 @@
           g.strokePath();
         } else if (f.kind === 'fan') {
           const cols = f.hue ? [0xff6a9e, 0xffb8d4] : [0x5ad0c8, 0xb0fff0];
-          const sway = cur * 18 + Math.sin(this.t * 1.6 + f.phase) * (2 + Math.abs(cur) * 10);
+          const sway = k * f.h * 0.6 + Math.sin(this.t * (1.6 + push * 2) + f.phase) * (2 - push);
           g.lineStyle(1.6, cols[0], 0.75);
           for (let k = -4; k <= 4; k++) {
             const t = k / 4;
-            const tx = f.x + t * f.wide + sway * (0.3 + Math.abs(t) * 0.4);
+            const tx = f.x + t * f.wide * (1 - push * 0.3) + sway * (0.8 + Math.abs(t) * 0.2);
             const ty = f.y - f.h * (0.55 + (1 - Math.abs(t)) * 0.45);
             g.beginPath(); g.moveTo(f.x, f.y); g.lineTo(tx, ty); g.strokePath();
             g.fillStyle(cols[1], 0.55);

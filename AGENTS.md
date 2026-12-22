@@ -60,7 +60,8 @@ Must be served over HTTP (module-free, but relative `assets/` need a server).
 - **Terrain:** `Uint8Array` mask + parallel `mat`; `paintTerrain()` uploads a canvas texture each carve. Generator and painter live in `terrain.js` (see below).
 - **Sim:** custom gravity / current / circle carve; turn phases `aim → flight → settle → aim`.
 - **Walking:** `walk()` / `stepCuke()` move 1px at a time, climb up to `MAX_CLIMB` px, hug descents, fall off ledges. Only when `grounded()`; no firing mid-fall. Guests send `{kind:'walk'}` and the host applies it.
-- **Cukes:** 4 per team, 26×34 sprites at 1 texel = 1 world px, tentacle tips on the ground; walking circle `BODY_R=9`, plus a head hit point (`CUKE_HEAD`). Additive halo per cuke. Face aim via `flipX`. Turn order R0→B0→R1→B1…
+- **Current visuals:** everything reads `flowK` (current eased to -1..1) and `flow` (accumulated drift): flora bend, cuke lean, streaks, bubbles, marine snow, fish, light, ripples, embers, debris. Never multiply absolute time by `current` (drift jumps on turn change). New scenery should follow these.
+- **Cukes:** 4 per team, 32×34 sprites at 1 texel = 1 world px, tentacle tips on the ground; walking circle `BODY_R=9`, plus a head hit point (`CUKE_HEAD`). Additive halo per cuke. Face aim via `flipX`. Turn order R0→B0→R1→B1…
 - **Projectile:** weapon sprites + trail Graphics. Lifetime cap; always `clearProjectile()` before nulling.
 - **Zoom/pan:** Neo Geo–style nearest-neighbour zoom quantised to 1/16ths; buttons use coarse levels; wide on fire, punch-in on boom. `fitCanvas()` resizes the game view to the stage's shape — never CSS-stretch the canvas.
 - **Destruction / FX:** `carveCircle` throws 4px voxel cubes coloured from the painted terrain (they bounce, settle, fall again), chars the rim (`terrain.scorch`); `boomFx` does flash, shockwave, embers, shake (host and guest). Lighting is additive sprites/graphics, not the Lights pipeline.
@@ -128,7 +129,7 @@ Pure, seeded, DOM-free module (`GameyTerrain.generate / paint`), so host and gue
 
 ## Changing art
 
-- Cucumbers: edit `tools/make-cukes.py`, run it from the repo root. 7 frames of 26×34: `0-3` idle, `4` blink, `5-6` charge. Keep `CUKE_W/H` and `createAnims()` in sync. Keep them **tall**, glowing, with tentacles (owner preference).
+- Cucumbers: edit `tools/make-cukes.py`, run it from the repo root. 32×34 cells, 7 columns (`0-3` idle, `4` blink, `5-6` charge) × 5 current-lean rows. Keep `CUKE_W/H` and `createAnims()` in sync. Keep them **tall**, glowing, with tentacles (owner preference).
 - Torpedo: **16×10**, 3 frames
 
 ## Verify before you claim done
