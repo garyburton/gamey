@@ -1500,6 +1500,7 @@
               this.localPower = Math.min(MAX_POWER, (this.localPower || 0) + 0.18 * dtScale);
               ui.powerBar.style.display = 'block';
               ui.powerFill.style.width = `${(this.localPower / MAX_POWER) * 100}%`;
+          ui.firePad.style.setProperty('--p', this.localPower / MAX_POWER);
               this.setCukeAnim(this.cukes[this.active], 'charge');
             }
           }
@@ -1543,6 +1544,7 @@
           this.power = Math.min(MAX_POWER, this.power + 0.18 * dtScale);
           ui.powerBar.style.display = 'block';
           ui.powerFill.style.width = `${(this.power / MAX_POWER) * 100}%`;
+          ui.firePad.style.setProperty('--p', this.power / MAX_POWER);
           this.setCukeAnim(this.cukes[this.active], 'charge');
         } else if (this.cukes[this.active]?.alive) {
           this.setCukeAnim(this.cukes[this.active], 'idle');
