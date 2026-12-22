@@ -69,6 +69,19 @@
     for (let i = 0; i < 5; i++) { v += a * noise1(x * f); f *= 2.03; a *= 0.5; }
     return v;
   }
+  /** Cheap 2D value noise (no vertical column banding). */
+  function noise2(x, y) {
+    return noise1(x * 1.31 + y * 7.17 + 19.19) * 0.5
+      + noise1(x * 0.47 - y * 3.91 + 2.3) * 0.5;
+  }
+  function fbm2(x, y) {
+    let v = 0, a = 0.5, fx = 1, fy = 1;
+    for (let i = 0; i < 4; i++) {
+      v += a * noise2(x * fx, y * fy);
+      fx *= 2.02; fy *= 2.02; a *= 0.5;
+    }
+    return v;
+  }
 
   class MainScene extends Phaser.Scene {
     constructor() {
@@ -245,85 +258,170 @@
       this.terrainSeed = seed;
       this.mask.fill(0);
       this.mat.fill(0);
-      const waterY = H - 40;
+      const rnd = this.spawnRng((seed * 1000) | 0);
 
-      // Multi-scale heightfield: big hills + mid ridges + fine bumps
+      // --- 1) Worms-like silhouette: plateaus + cliffs, not barcode hills ---
       const raw = new Float32Array(W);
       for (let x = 0; x < W; x++) {
-        const n = fbm((x + seed) * 0.0024);
-        const n2 = fbm((x + seed) * 0.007 + 90);
-        const n3 = fbm((x + seed) * 0.018 + 17);
-        const ridge = Math.abs(fbm((x + seed) * 0.011 + 3) - 0.5) * 70;
-        raw[x] = 155 + n * 195 + n2 * 70 + n3 * 36 + ridge
-          + Math.sin((x + seed) * 0.0075) * 22
-          + Math.sin((x + seed) * 0.021) * 12;
+        const u = (x + seed * 0.01);
+        // Broad lobes (2–4 big hills)
+        const big = Math.sin(u * 0.0068 + seed * 0.1) * 70
+          + Math.sin(u * 0.0031 + 2.1) * 55;
+        // Plateau steps via smooth quantization of mid noise
+        const midN = fbm(u * 0.0045 + 40);
+        const steps = Math.floor(midN * 5) / 5; // terraces
+        const terrace = (steps - 0.5) * 95;
+        // Gentle detail only (blurred later)
+        const fine = (fbm(u * 0.012 + 17) - 0.5) * 22;
+        raw[x] = 175 + big + terrace + fine;
       }
-      const heights = new Int16Array(W);
+      // Wide blur kills 1px vertical ticks
       const mid = new Float32Array(W);
       for (let x = 0; x < W; x++) {
         let acc = 0, wsum = 0;
-        for (let k = -16; k <= 16; k++) {
+        for (let k = -22; k <= 22; k++) {
           const xx = Phaser.Math.Clamp(x + k, 0, W - 1);
-          const w = 1 / (1 + k * k * 0.04);
+          const w = 1 / (1 + k * k * 0.028);
           acc += raw[xx] * w; wsum += w;
         }
         mid[x] = acc / wsum;
       }
+      const heights = new Int16Array(W);
       for (let x = 0; x < W; x++) {
         let acc = 0, wsum = 0;
-        for (let k = -6; k <= 6; k++) {
+        for (let k = -8; k <= 8; k++) {
           const xx = Phaser.Math.Clamp(x + k, 0, W - 1);
-          const w = 1 / (1 + k * k * 0.08);
+          const w = 1 / (1 + k * k * 0.06);
           acc += mid[xx] * w; wsum += w;
         }
-        // Re-inject a little mid-frequency detail after blur for surface variation
-        const detail = (fbm((x + seed) * 0.014 + 50) - 0.5) * 28;
-        heights[x] = Math.max(100, Math.min(H - 90, (acc / wsum + detail) | 0));
+        // Soft cliffs: amplify where slope already steep after blur
+        const slope = Math.abs((mid[Math.min(W - 1, x + 6)] || mid[x]) - (mid[Math.max(0, x - 6)] || mid[x]));
+        const cliff = slope > 18 ? (fbm((x + seed) * 0.02) - 0.35) * 40 : 0;
+        heights[x] = Math.max(95, Math.min(H - 95, ((acc / wsum) + cliff) | 0));
       }
-      for (let x = 1; x < W - 1; x++) {
-        if (heights[x] !== heights[x - 1] && heights[x] !== heights[x + 1] && heights[x - 1] === heights[x + 1]) {
-          heights[x] = heights[x - 1];
+      // Kill single-column spikes
+      for (let pass = 0; pass < 2; pass++) {
+        for (let x = 1; x < W - 1; x++) {
+          if (heights[x] !== heights[x - 1] && heights[x] !== heights[x + 1] && heights[x - 1] === heights[x + 1]) {
+            heights[x] = heights[x - 1];
+          }
+          // Soft median of 3
+          const a = heights[x - 1], b = heights[x], c = heights[x + 1];
+          const med = a < b ? (b < c ? b : (a < c ? c : a)) : (a < c ? a : (b < c ? c : b));
+          if (Math.abs(b - med) > 14) heights[x] = med;
         }
       }
-      // Spawns are scattered later (Worms-style) — no side-pad softener
 
+      // Fill solid under heightfield
       for (let x = 0; x < W; x++) {
         const top = heights[x];
         for (let y = top; y < H; y++) {
           this.setSolid(x, y, 1);
           const depth = y - top;
-          // Horizontal strata materials (not per-column stripes)
-          const strata = fbm(y * 0.045 + seed * 0.001) + fbm(x * 0.01 + y * 0.02) * 0.35;
+          // Horizontal strata via 2D noise — not per-column stripes
+          const strata = fbm2(x * 0.008 + seed * 0.001, y * 0.04);
           let m = 1;
-          if (depth > 18 && strata > 0.55) m = 2;
-          if (depth > 40 && strata > 0.7) m = 2;
-          if (depth < 8 && strata > 0.82) m = 4; // sparse shell patches, not spawn-wide shelves
+          if (depth > 22 && strata > 0.58) m = 2;
+          if (depth > 48 && strata > 0.72) m = 2;
+          if (depth < 6 && strata > 0.88) m = 4;
           this.mat[this.idx(x, y)] = m;
         }
       }
 
-      // Chunky coral mounds (wide, rounded — not thin towers)
-      for (let k = 0; k < 7; k++) {
-        const cx = (90 + noise1(seed + k * 11.3) * (W - 180)) | 0;
+      // --- helpers for designed caves (ellipses / tunnels, not swiss-cheese circles) ---
+      const carveEllipse = (cx, cy, rx, ry, matKeep = false) => {
+        const x0 = Math.max(1, (cx - rx) | 0), x1 = Math.min(W - 2, (cx + rx) | 0);
+        const y0 = Math.max(1, (cy - ry) | 0), y1 = Math.min(H - 2, (cy + ry) | 0);
+        const rx2 = rx * rx, ry2 = ry * ry;
+        for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+          const nx = (x - cx) / rx, ny = (y - cy) / ry;
+          if (nx * nx + ny * ny > 1) continue;
+          this.setSolid(x, y, 0);
+          if (!matKeep) this.mat[this.idx(x, y)] = 0;
+        }
+      };
+      const addEllipse = (cx, cy, rx, ry, mat = 1) => {
+        const x0 = Math.max(1, (cx - rx) | 0), x1 = Math.min(W - 2, (cx + rx) | 0);
+        const y0 = Math.max(1, (cy - ry) | 0), y1 = Math.min(H - 2, (cy + ry) | 0);
+        for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+          const nx = (x - cx) / rx, ny = (y - cy) / ry;
+          if (nx * nx + ny * ny > 1) continue;
+          this.setSolid(x, y, 1);
+          this.mat[this.idx(x, y)] = mat;
+        }
+      };
+
+      // --- 2) Few big overhang undercuts (arches) — wide, shallow, leave a thick roof ---
+      const nArches = 2 + (rnd() > 0.55 ? 1 : 0);
+      for (let k = 0; k < nArches; k++) {
+        const cx = (100 + rnd() * (W - 200)) | 0;
         const top = heights[cx];
-        const radX = 16 + (noise1(seed + k * 2) * 18) | 0;
-        const radY = 10 + (noise1(seed + k * 3) * 12) | 0;
-        for (let dy = -radY; dy <= radY * 0.35; dy++) {
-          for (let dx = -radX; dx <= radX; dx++) {
-            const nx = dx / radX, ny = dy / radY;
-            if (nx * nx + ny * ny > 1) continue;
-            const x = cx + dx, y = top + dy - 2;
-            if (x < 2 || x >= W - 2 || y < 2 || y >= H - 1) continue;
-            this.setSolid(x, y, 1);
-            this.mat[this.idx(x, y)] = 3;
+        const rx = 42 + (rnd() * 36) | 0;
+        const ry = 16 + (rnd() * 12) | 0;
+        // Keep ~12–18px dirt roof so it reads as an overhang, not a surface crater
+        const cy = top + ry + 14 + (rnd() * 10) | 0;
+        carveEllipse(cx, cy, rx, ry);
+        // Connected chamber to the side (elongated), not a second random hole
+        if (rnd() > 0.35) {
+          const side = rnd() > 0.5 ? 1 : -1;
+          carveEllipse(cx + side * (rx * 0.75) | 0, cy + 4, rx * 0.55, ry * 0.75);
+        }
+      }
+
+      // --- 3) One or two long horizontal tunnels (wide >> tall), few segments ---
+      const nTunnels = 1 + (rnd() > 0.5 ? 1 : 0);
+      for (let k = 0; k < nTunnels; k++) {
+        let x = (80 + rnd() * (W - 160)) | 0;
+        let y = heights[x] + 48 + (rnd() * 40) | 0;
+        y = Math.min(H - 80, Math.max(heights[x] + 36, y));
+        const segs = 2 + (rnd() * 2) | 0;
+        for (let s = 0; s < segs; s++) {
+          const rx = 34 + (rnd() * 30) | 0;
+          const ry = 9 + (rnd() * 6) | 0;
+          carveEllipse(x, y, rx, ry);
+          x += (40 + rnd() * 50) | 0; // prefer advancing one direction
+          y += ((rnd() - 0.5) * 14) | 0;
+          x = Phaser.Math.Clamp(x, 50, W - 50);
+          y = Phaser.Math.Clamp(y, 140, H - 70);
+        }
+      }
+
+      // --- 4) At most one surface shaft into a cave ---
+      if (rnd() > 0.4) {
+        const cx = (120 + rnd() * (W - 240)) | 0;
+        const top = heights[cx];
+        carveEllipse(cx, top + 16, 6 + rnd() * 4, 22 + rnd() * 14);
+      }
+
+      // --- 5) Floating platforms / islands (Worms hanging dirt) ---
+      const nIslands = 1 + (rnd() * 2) | 0;
+      for (let k = 0; k < nIslands; k++) {
+        const cx = (70 + rnd() * (W - 140)) | 0;
+        const top = heights[cx];
+        const cy = Math.max(70, top - 45 - rnd() * 55) | 0;
+        const rx = 18 + (rnd() * 26) | 0;
+        const ry = 8 + (rnd() * 10) | 0;
+        addEllipse(cx, cy, rx, ry, rnd() > 0.6 ? 3 : 1);
+        // small stalk / pillar sometimes
+        if (rnd() > 0.45) {
+          const stalkH = (top - cy - ry) | 0;
+          if (stalkH > 12) {
+            addEllipse(cx + ((rnd() - 0.5) * rx * 0.4) | 0, cy + ry + stalkH * 0.45, 4 + rnd() * 4, stalkH * 0.5, 2);
           }
         }
-        // secondary lobe
-        const lx = cx + ((noise1(k + 4) - 0.5) * radX * 1.2) | 0;
-        for (let dy = -radY * 0.6; dy <= 2; dy++) {
-          for (let dx = -radX * 0.55; dx <= radX * 0.55; dx++) {
-            if ((dx * dx) / (radX * radX * 0.3) + (dy * dy) / (radY * radY * 0.4) > 1) continue;
-            const x = lx + dx, y = top + dy;
+      }
+
+      // --- 6) Coral mounds on surface (wide lobes) ---
+      for (let k = 0; k < 6; k++) {
+        const cx = (90 + rnd() * (W - 180)) | 0;
+        const top = this.surfaceY(cx);
+        if (top > H - 80) continue;
+        const radX = 14 + (rnd() * 20) | 0;
+        const radY = 9 + (rnd() * 12) | 0;
+        for (let dy = -radY; dy <= radY * 0.3; dy++) {
+          for (let dx = -radX; dx <= radX; dx++) {
+            if ((dx * dx) / (radX * radX) + (dy * dy) / (radY * radY) > 1) continue;
+            const x = cx + dx, y = top + dy - 1;
             if (x < 2 || x >= W - 2 || y < 2 || y >= H - 1) continue;
             this.setSolid(x, y, 1);
             this.mat[this.idx(x, y)] = 3;
@@ -331,11 +429,17 @@
         }
       }
 
-      // Occasional overhang caves (horizontal cuts, not vertical stripes)
-      for (let k = 0; k < 5; k++) {
-        const cx = (120 + noise1(seed * 0.2 + k) * (W - 240)) | 0;
-        const top = heights[cx];
-        this.carveCircle(cx, top + 28 + noise1(k) * 20, 12 + noise1(k + 1) * 8, false);
+      // --- 7) Clean thin 1px dirt hairs after carving ---
+      for (let x = 1; x < W - 1; x++) {
+        for (let y = 1; y < H - 1; y++) {
+          if (!this.solid(x, y)) continue;
+          const n = (this.solid(x - 1, y) ? 1 : 0) + (this.solid(x + 1, y) ? 1 : 0)
+            + (this.solid(x, y - 1) ? 1 : 0) + (this.solid(x, y + 1) ? 1 : 0);
+          if (n <= 1) {
+            this.setSolid(x, y, 0);
+            this.mat[this.idx(x, y)] = 0;
+          }
+        }
       }
 
       this.placeFlora();
@@ -420,7 +524,7 @@
     }
 
     matColor(m, x, y, top) {
-      const n = noise1(x * 0.37 + y * 0.21 + this.terrainSeed * 0.001);
+      const n = fbm2(x * 0.04 + this.terrainSeed * 0.001, y * 0.035);
       const depth = Math.min(1, (y - top) / 90);
       if (m === 3) { // coral
         const warm = n > 0.5;
@@ -435,13 +539,12 @@
       if (m === 4) { // shell bed
         return [(210 - depth * 20) | 0, (190 - depth * 20) | 0, (160 - depth * 10) | 0];
       }
-      // sand strata
-      const band = ((y / 5) | 0) % 3;
-      const base = 175 - depth * 35 + band * 8;
+      // Sand: mostly flat tone + soft 2D mottling (no layered stripe bands)
+      const base = 168 - depth * 28 + (n - 0.5) * 18;
       return [
-        (base + 30 + n * 20) | 0,
-        (base + 10 + n * 15) | 0,
-        (base - 40 + n * 10) | 0,
+        (base + 26) | 0,
+        (base + 6) | 0,
+        (base - 36) | 0,
       ];
     }
 
@@ -474,14 +577,14 @@
           b = (b * 0.5 + bl * 0.25 + bb * 0.25) | 0;
         }
         const up = !this.solid(x, y - 1);
-        // Mild AO from blocked neighbours — avoid hard left/right face stripes
+        // Mild AO — lighter so cave edges don't read as vertical ticks
         let occ = 0;
         if (this.solid(x - 1, y)) occ++;
         if (this.solid(x + 1, y)) occ++;
         if (this.solid(x, y + 1)) occ++;
         if (this.solid(x - 1, y - 1)) occ++;
         if (this.solid(x + 1, y - 1)) occ++;
-        const ao = 1 - occ * 0.045;
+        const ao = 1 - occ * 0.028;
         r = (r * ao) | 0; g = (g * ao) | 0; b = (b * ao) | 0;
         if (up) {
           // Broad plateau highlight (horizontal), not a per-column neon edge
@@ -502,9 +605,9 @@
           g = (g * (1 - buried * 0.2)) | 0;
           b = (b * (1 - buried * 0.2)) | 0;
         }
-        // Fine grain — mostly horizontal frequency
-        if ((noise1(x * 0.08 + y * 0.55) > 0.9) && m === 1) {
-          r = Math.min(255, r + 18); g = Math.min(255, g + 12);
+        // Fine grain — isotropic speckles, not column ticks
+        if (fbm2(x * 0.15, y * 0.15) > 0.78 && m === 1) {
+          r = Math.min(255, r + 12); g = Math.min(255, g + 8);
         }
         d[i] = r; d[i + 1] = g; d[i + 2] = b; d[i + 3] = 255;
       }

@@ -55,7 +55,7 @@ Must be served over HTTP (module-free, but relative `assets/` need a server).
 
 ## Architecture notes
 
-- **Terrain:** `Uint8Array` mask + `paintTerrain()` uploads a canvas texture each carve.
+- **Terrain:** `Uint8Array` mask + `paintTerrain()` uploads a canvas texture each carve. Gen = terraced heightfield + few big arch undercuts + long horizontal tunnels + floating islands (not random swiss-cheese circles). Paint uses 2D fbm mottling — avoid hard Y-band stripes.
 - **Sim:** custom gravity / current / circle carve; turn phases `aim → flight → settle → aim`.
 - **Cukes:** 4 per team, WA-scale sprites (`CUKE_SCALE=0.30` → ~17px; collision `BODY_R=9` like WA ~9×16). Face aim via `flipX`. Turn order R0→B0→R1→B1…
 - **Projectile:** weapon sprites + trail Graphics. Lifetime cap; always `clearProjectile()` before nulling.
